@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+// Global Stop hook: this file is shared across every project, so it must
+// never guess a project root from its own location. The ONLY source of
+// truth is CLAUDE_PROJECT_DIR, which Claude Code sets to the active
+// project's root for the hook's spawned process. If it's missing, there is
+// no project context to log against — do nothing and exit clean. Never
+// fall back to writing under this file's own directory (~/.claude).
+const PROJECT_ROOT = process.env.CLAUDE_PROJECT_DIR;
+
+const REAL_MESSAGE_TYPES = new Set(['user', 'assistant']);
+
+function readStdin() {
+  return new Promise((resolve) => {
+    let raw = '';
+    process.stdin.on('data', (chunk) => { raw += chunk; });
+    process.stdin.on('end', () => resolve(raw));
+    // Safety net: if stdin never closes, don't hang until the hook timeout
+    // silently kills us. Resolve with whatever we have and move on.
+    setTimeout(() => resolve(raw), 4000);
+  });
+}
+
+function truncate(text, max) {
+  const s = String(text).replace(/\s+/g, ' ').trim();
+  return s.length > max ? s.slice(0, max) + '…' : s;
+}
+
+function summarizeToolResultContent(content) {
+  if (typeof content === 'string') return truncate(content, 200);
+  if (Array.isArray(content)) {
+    const texts = content
+      .map((b) => {
+        if (b && typeof b.text === 'string') return b.text;
+        if (b && b.type === 'tool_reference' && b.tool_name) return `[tool_reference:${b.tool_name}]`;
+        return null;
+      })
+      .filter(Boolean);
+    if (texts.length) return truncate(texts.join(' '), 200);
+  }
+  try { return truncate(JSON.stringify(content), 200); } catch (e) { return '(unserializable tool result)'; }
+}
+
+// Walk the new transcript entries for one turn and split them into plain
+// user text, plain assistant text, and a flat list of tool-action summaries.
+// Thinking blocks are intentionally dropped — we only keep what the user
+// actually asked and what Claude actually said/did.
+function extractTurn(entries) {
+  const userTexts = [];
+  const assistantTexts = [];
+  const toolActions = [];
+  let lastTimestamp = null;
+
+  for (const entry of entries) {
+    if (!entry || entry.isSidechain || !REAL_MESSAGE_TYPES.has(entry.type)) continue;
+    const msg = entry.message;
+    if (!msg) continue;
+    if (entry.timestamp) lastTimestamp = entry.timestamp;
+
+    const blocks = Array.isArray(msg.content)
+      ? msg.content
+      : (typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : []);
+
+    for (const b of blocks) {
+      if (!b || !b.type) continue;
+      if (entry.type === 'user' && b.type === 'text' && b.text) {
+        userTexts.push(b.text);
+      } else if (entry.type === 'user' && b.type === 'tool_result') {
+        toolActions.push(`↳ result: ${summarizeToolResultContent(b.content)}`);
+      } else if (entry.type === 'assistant' && b.type === 'text' && b.text) {
+        assistantTexts.push(b.text);
+      } else if (entry.type === 'assistant' && b.type === 'tool_use') {
+        toolActions.push(`${b.name}(${truncate(JSON.stringify(b.input || {}), 160)})`);
+      }
+      // 'thinking' blocks: intentionally skipped, never logged.
+    }
+  }
+
+  return { userTexts, assistantTexts, toolActions, lastTimestamp };
+}
+
+function renderTurnMarkdown(turnNumber, timestamp, turn) {
+  const lines = [];
+  lines.push(`## Turn ${turnNumber} — ${timestamp}`);
+  lines.push('');
+  if (turn.userTexts.length) {
+    lines.push('**User:**');
+    lines.push('');
+    lines.push(turn.userTexts.join('\n\n'));
+    lines.push('');
+  }
+  if (turn.assistantTexts.length) {
+    lines.push('**Claude:**');
+    lines.push('');
+    lines.push(turn.assistantTexts.join('\n\n'));
+    lines.push('');
+  }
+  if (turn.toolActions.length) {
+    lines.push('**Tool actions:**');
+    lines.push('');
+    for (const t of turn.toolActions) lines.push(`- ${t}`);
+    lines.push('');
+  }
+  lines.push('---');
+  lines.push('');
+  return lines.join('\n');
+}
+
+async function main() {
+  // Hard requirement: no project context, no logging, no fallback location.
+  if (!PROJECT_ROOT) return;
+
+  const LOG_DIR = path.join(PROJECT_ROOT, '.claude', 'conversation-logs');
+  const STATE_DIR = path.join(LOG_DIR, '.state');
+
+  const raw = await readStdin();
+
+  let input = {};
+  try { input = JSON.parse(raw); } catch (e) { return; }
+
+  const transcriptPath = input.transcript_path || input.transcriptPath;
+  const sessionId = input.session_id || input.sessionId || 'unknown-session';
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return;
+
+  const content = fs.readFileSync(transcriptPath, 'utf8');
+  const rawLines = content.split('\n').filter((l) => l.length > 0);
+  const entries = rawLines.map((l) => { try { return JSON.parse(l); } catch (e) { return null; } });
+
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const stateFile = path.join(STATE_DIR, sessionId + '.json');
+  let state = null;
+  if (fs.existsSync(stateFile)) {
+    try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch (e) { state = null; }
+  }
+  if (!state) {
+    const dateStr = new Date().toISOString().slice(0, 10);
+    state = { lastIndex: 0, turn: 0, logFile: `${dateStr}_${sessionId}.md` };
+  }
+
+  // Only ever append what's new since the last Stop event for this session —
+  // never re-render the whole transcript.
+  const newEntries = entries.slice(state.lastIndex);
+  if (newEntries.length === 0) return;
+
+  const turn = extractTurn(newEntries);
+  state.lastIndex = entries.length;
+
+  // A turn can be all tool activity with no new user/assistant text (e.g. a
+  // Stop that fires mid-flight). Still worth recording the tool actions, but
+  // skip entirely if there's truly nothing to show.
+  if (!turn.userTexts.length && !turn.assistantTexts.length && !turn.toolActions.length) {
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    return;
+  }
+
+  state.turn += 1;
+  const timestamp = turn.lastTimestamp || new Date().toISOString();
+  const logFilePath = path.join(LOG_DIR, state.logFile);
+
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+  if (!fs.existsSync(logFilePath)) {
+    const header = [
+      `# Conversation Log — ${sessionId}`,
+      '',
+      `Project: ${PROJECT_ROOT}`,
+      `Started: ${timestamp}`,
+      '',
+      '---',
+      '',
+      '',
+    ].join('\n');
+    fs.writeFileSync(logFilePath, header);
+  }
+
+  fs.appendFileSync(logFilePath, renderTurnMarkdown(state.turn, timestamp, turn) + '\n');
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+}
+
+main().catch(() => {
+  // A logging hook must never break the session.
+  process.exit(0);
+});
