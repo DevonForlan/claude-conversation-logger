@@ -136,8 +136,7 @@ async function main() {
     try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch (e) { state = null; }
   }
   if (!state) {
-    const dateStr = new Date().toISOString().slice(0, 10);
-    state = { lastIndex: 0, turn: 0, logFile: `${dateStr}_${sessionId}.md` };
+    state = { lastIndex: 0, turn: 0 };
   }
 
   // Only ever append what's new since the last Stop event for this session —
@@ -158,24 +157,21 @@ async function main() {
 
   state.turn += 1;
   const timestamp = turn.lastTimestamp || new Date().toISOString();
-  const logFilePath = path.join(LOG_DIR, state.logFile);
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const turnLabel = String(state.turn).padStart(3, '0');
+  // One file per turn instead of appending to a single ever-growing session
+  // file — keeps each log small and lets old turns be cleaned up individually.
+  const logFilePath = path.join(LOG_DIR, `${dateStr}_${sessionId}_turn${turnLabel}.md`);
 
   fs.mkdirSync(LOG_DIR, { recursive: true });
-  if (!fs.existsSync(logFilePath)) {
-    const header = [
-      `# Conversation Log — ${sessionId}`,
-      '',
-      `Project: ${PROJECT_ROOT}`,
-      `Started: ${timestamp}`,
-      '',
-      '---',
-      '',
-      '',
-    ].join('\n');
-    fs.writeFileSync(logFilePath, header);
-  }
 
-  fs.appendFileSync(logFilePath, renderTurnMarkdown(state.turn, timestamp, turn) + '\n');
+  const header = [
+    `Session: ${sessionId}`,
+    `Project: ${PROJECT_ROOT}`,
+    '',
+    '',
+  ].join('\n');
+  fs.writeFileSync(logFilePath, header + renderTurnMarkdown(state.turn, timestamp, turn));
   fs.writeFileSync(stateFile, JSON.stringify(state));
 }
 
