@@ -16,11 +16,24 @@ const REAL_MESSAGE_TYPES = new Set(['user', 'assistant']);
 function readStdin() {
   return new Promise((resolve) => {
     let raw = '';
-    process.stdin.on('data', (chunk) => { raw += chunk; });
-    process.stdin.on('end', () => resolve(raw));
+    let settled = false;
     // Safety net: if stdin never closes, don't hang until the hook timeout
-    // silently kills us. Resolve with whatever we have and move on.
-    setTimeout(() => resolve(raw), 4000);
+    // silently kills us. Resolve with whatever we have and move on. This
+    // timer MUST be cleared once 'end' fires — an unref'd pending timer
+    // keeps Node alive, so without clearing it every run would wait out
+    // the full 4s even after finishing all real work in milliseconds.
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(raw);
+    }, 4000);
+    process.stdin.on('data', (chunk) => { raw += chunk; });
+    process.stdin.on('end', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(raw);
+    });
   });
 }
 
@@ -127,7 +140,6 @@ async function main() {
 
   const content = fs.readFileSync(transcriptPath, 'utf8');
   const rawLines = content.split('\n').filter((l) => l.length > 0);
-  const entries = rawLines.map((l) => { try { return JSON.parse(l); } catch (e) { return null; } });
 
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const stateFile = path.join(STATE_DIR, sessionId + '.json');
@@ -139,13 +151,15 @@ async function main() {
     state = { lastIndex: 0, turn: 0 };
   }
 
-  // Only ever append what's new since the last Stop event for this session —
-  // never re-render the whole transcript.
-  const newEntries = entries.slice(state.lastIndex);
-  if (newEntries.length === 0) return;
+  // Only ever parse what's new since the last Stop event for this session —
+  // JSON.parse-ing lines we've already processed gets expensive as a long
+  // session's transcript grows, so slice the raw lines BEFORE parsing.
+  const newRawLines = rawLines.slice(state.lastIndex);
+  if (newRawLines.length === 0) return;
 
+  const newEntries = newRawLines.map((l) => { try { return JSON.parse(l); } catch (e) { return null; } });
   const turn = extractTurn(newEntries);
-  state.lastIndex = entries.length;
+  state.lastIndex = rawLines.length;
 
   // A turn can be all tool activity with no new user/assistant text (e.g. a
   // Stop that fires mid-flight). Still worth recording the tool actions, but

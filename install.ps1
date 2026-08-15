@@ -27,6 +27,7 @@ $hookEntry = [ordered]@{
             command = $nodeExe
             args    = @($destScript)
             timeout = 15
+            async   = $true
         }
     )
 }
