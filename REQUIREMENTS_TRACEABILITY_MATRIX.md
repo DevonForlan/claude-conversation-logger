@@ -1,0 +1,95 @@
+# Requirements traceability matrix
+
+2026-12-22. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), NOT_TESTED or BLOCKED.
+
+45 requirements: 33 VERIFIED, 8 NOT_TESTED, 4 BLOCKED.
+
+## 1. Root cause and compatibility
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R01 | Cause of the repeated failures confirmed with evidence | IMPLEMENTED | VERIFIED | ROOT_CAUSE_ANALYSIS.md | - | - |
+| R02 | Hook events, transcript format and crash behaviour checked against official documentation | IMPLEMENTED | VERIFIED | ROOT_CAUSE_ANALYSIS.md, ARCHITECTURE.md | Check again after Claude Code updates; the transcript format is internal | - |
+
+## 2. Complete local record
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R03 | Prompts, replies, tool calls and parameters, stdout, stderr, exit codes, times | IMPLEMENTED | VERIFIED | TEST_REPORT 01-06 | - | - |
+| R04 | No fixed-length truncation | IMPLEMENTED | VERIFIED | TEST_REPORT 02, 04 | - | - |
+| R05 | Background tasks, including raw output Claude never read | IMPLEMENTED | VERIFIED | TEST_REPORT 07; test_background_output_is_archived_while_it_grows | Output deleted within 60 s of being written can be missed | - |
+| R06 | Subagents | IMPLEMENTED | VERIFIED | TEST_REPORT 08 | - | - |
+| R07 | Task list and task state | IMPLEMENTED | VERIFIED | TEST_REPORT 25 | - | - |
+| R08 | Compaction, API errors and usage limits | IMPLEMENTED | NOT_TESTED | Counted from the transcript; a real usage limit was not provoked | Watch for the first real case | - |
+| R09 | Session resumed, restarted or killed | IMPLEMENTED | VERIFIED | TEST_REPORT 15, 16 | - | - |
+| R10 | New projects need no setup | IMPLEMENTED | VERIFIED | TEST_REPORT 23 | - | - |
+| R11 | History backfilled without loss | IMPLEMENTED | VERIFIED | TEST_REPORT 18 | - | - |
+| R12 | Dependencies between tasks | PARTIALLY_IMPLEMENTED | NOT_TESTED | Kept in the raw tool calls, not shown on the progress page | Show them on the progress page | - |
+
+## 3. Terminal capture
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R13 | Recording starts by itself for new sessions started from PowerShell | IMPLEMENTED | VERIFIED | TEST_REPORT 24a | Started from cmd or Git Bash: use claude-rec | - |
+| R14 | Windows Terminal | IMPLEMENTED | VERIFIED | TEST_REPORT 24b | - | - |
+| R15 | Large output, stderr, screen updates, Chinese input | IMPLEMENTED | VERIFIED | TEST_REPORT 24c | - | - |
+| R16 | Long command, background task and subagent on screen | IMPLEMENTED | VERIFIED | TEST_REPORT 24d | - | - |
+| R17 | Window closed or process killed | IMPLEMENTED | VERIFIED | TEST_REPORT 24b, 24d | - | - |
+| R18 | VS Code terminal | IMPLEMENTED | NOT_TESTED | Loads the same PowerShell profile; no recorded session was started from VS Code | Open a new VS Code terminal and start claude once | - |
+| R19 | Every line of long tool output on screen | NOT_IMPLEMENTED | BLOCKED | - | - | Claude Code folds long output on screen; the transcript archive has the full text |
+| R20 | Recording a window that is already open | NOT_IMPLEMENTED | BLOCKED | - | - | Not supported by Windows or Claude Code; the transcript is still archived |
+
+## 4. Hooks and error handling
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R21 | Global hooks kept, not registered twice, other hooks untouched | IMPLEMENTED | VERIFIED | Settings compared with the backup | - | - |
+| R22 | Logger errors are recorded and never stop Claude Code | IMPLEMENTED | VERIFIED | Hook test; test_retry_after_failures | - | - |
+
+## 5. Sync to GitHub
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R23 | Separate worker with stored queue, retries, growing delays and one-instance lock | IMPLEMENTED | VERIFIED | TEST_REPORT 11-13, 26 | - | - |
+| R24 | Complete non-sensitive records sync automatically for authorized projects | IMPLEMENTED | VERIFIED | TEST_REPORT 25, synthetic project | - | - |
+| R25 | Automatic sync of real projects | IMPLEMENTED | BLOCKED | sync_projects.json; review mode works today | Add authorized_by, authorization_ref and valid_until per project | Company policy requires review and authorization before conversation content leaves the company |
+| R26 | Changes only: finished parts are not uploaded again | IMPLEMENTED | VERIFIED | test_authorized_project_syncs_everything_incrementally | - | - |
+| R27 | No duplicates | IMPLEMENTED | VERIFIED | TEST_REPORT 26 | - | - |
+| R28 | Counted as synced only after the remote bytes match | IMPLEMENTED | VERIFIED | TEST_REPORT 21 | - | - |
+| R29 | Several sessions and projects do not overwrite each other | IMPLEMENTED | VERIFIED | TEST_REPORT 26d | - | - |
+| R30 | Anonymous status of every session | IMPLEMENTED | VERIFIED | TEST_REPORT 23 | - | - |
+| R31 | ChatGPT can read the test records | IMPLEMENTED | NOT_TESTED | Files are on GitHub and readable through its API | Ask ChatGPT to open the test folder | Needs the ChatGPT account and its GitHub connection |
+
+## 6. Data protection
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R32 | Per-project levels: not listed, review, auto | IMPLEMENTED | VERIFIED | test_review_mode_and_expired_authorization_wait | - | - |
+| R33 | Passwords, tokens, keys, cookies, personal data masked | IMPLEMENTED | VERIFIED | TEST_REPORT 20 | Pattern-based, so unknown formats can pass; review a project before switching it to auto | - |
+| R34 | Client names or work outside the project hold the whole session | IMPLEMENTED | VERIFIED | TEST_REPORT 20 | Keep restricted_terms.txt up to date | - |
+
+## 7. Health and stability
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R35 | Watchdog restarts a dead worker | IMPLEMENTED | VERIFIED | TEST_REPORT 13, 27 | - | - |
+| R36 | Health and sync status, alerts | IMPLEMENTED | VERIFIED | HEALTH_STATUS.md, SYNC_STATUS.md | Alerts are written to a file; there is no pop-up | - |
+| R37 | 60-minute stability run | IMPLEMENTED | NOT_TESTED | STABILITY.csv, TEST_REPORT 27 | - | - |
+| R38 | Recovery after network, login and push failures | IMPLEMENTED | VERIFIED | TEST_REPORT 26 | - | - |
+| R39 | Resumes after being idle | IMPLEMENTED | NOT_TESTED | TEST_REPORT 27 | Sleep mode not tested | - |
+| R40 | Starts after signing in to Windows | IMPLEMENTED | NOT_TESTED | Logon trigger registered; the watchdog also starts it within 5 minutes | Sign out and in once, then run health | Would close the work in progress |
+
+## 8. Progress index
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R41 | Start, current task, percentage, completed, running and pending tasks, last activity | IMPLEMENTED | VERIFIED | progress.md in the test records | - | - |
+| R42 | Failed tasks, blockers, phase, next actions | PARTIALLY_IMPLEMENTED | NOT_TESTED | Visible in the latest reply on the progress page | - | Claude Code does not store these as separate fields |
+
+## 9. Documents and paused work
+
+| ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
+| --- | --- | --- | --- | --- | --- | --- |
+| R43 | Requested documents | IMPLEMENTED | VERIFIED | This repository | - | - |
+| R44 | Restricted diagnostics task: local record and anonymous status | IMPLEMENTED | VERIFIED | TEST_REPORT 22 | - | - |
+| R45 | Restricted diagnostics task: anonymised progress document on GitHub | IMPLEMENTED | BLOCKED | Prepared in the local review folder | - | Paused by the owner; needs review and approval |

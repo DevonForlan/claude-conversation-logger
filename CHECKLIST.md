@@ -1,16 +1,27 @@
 # Checklist
 
+Done and tested:
+
 - [x] Root cause confirmed with evidence
-- [x] Fixed-length truncation removed from local records
-- [x] Silent failure removed
-- [x] Independent worker, retries, watchdog, health check
+- [x] Complete local records without truncation, also for background tasks and subagents
+- [x] New projects and sessions are recorded without setup
 - [x] History backfilled and compared byte for byte
-- [x] Several sessions and projects at once
-- [x] Recovery after a killed session and a killed worker
-- [x] New projects are recorded without setup
-- [x] Sensitive-text filter
-- [x] Screen recording (opt-in)
-- [ ] Automatic start after signing in to Windows: configured, not tested
-- [ ] Reviewed file upload against the real GitHub: tested with a simulated GitHub only
-- [x] Status of all sessions on GitHub, including new projects
-- [x] This repository pushed
+- [x] Errors are logged; worker, retries, watchdog and health check run without Claude Code
+- [x] Screen recording starts by itself for sessions started from PowerShell
+- [x] Complete records sync automatically for an authorized project (synthetic project, real GitHub)
+- [x] Records of other projects wait for one approval command
+- [x] Secrets masked; sessions that mention restricted names are held
+- [x] Recovery on real GitHub: network, login, rejected push, killed worker
+- [x] Several sessions and projects at once, no duplicates
+- [x] Anonymous status of all sessions on GitHub
+- [ ] 60-minute stability run
+
+Open:
+
+- [ ] Automatic start after signing in to Windows: configured, needs one sign-out
+- [ ] Screen recording in a new VS Code terminal: configured, not tried
+- [ ] ChatGPT opens the test records: needs the owner's ChatGPT account
+- [ ] Automatic sync of real projects: needs authorization under company policy
+- [ ] Restricted diagnostics task: paused by the owner
+
+Every requirement with its evidence: [REQUIREMENTS_TRACEABILITY_MATRIX](REQUIREMENTS_TRACEABILITY_MATRIX.md)

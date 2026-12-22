@@ -3,8 +3,9 @@
 ```
 Claude Code -> ~/.claude/projects/*.jsonl -> worker (60 s) -> raw/ + md/ + status/
                                                  ^
-                      watchdog task (5 min) -----+  restarts it if the heartbeat is old
+                      watchdog task (5 min) -----+  restarts it if it is gone
 
+sync_projects.json -> masked records -> review or auto -> GitHub -> read back
 outbox/pending -> a person approves -> outbox/approved -> worker -> GitHub -> read back -> outbox/synced
 ```
 
@@ -16,16 +17,18 @@ outbox/pending -> a person approves -> outbox/approved -> worker -> GitHub -> re
 - **Retries** double from 60 s up to one hour and survive restarts. Every failure is a line in `errors.jsonl`.
 - **Uploads** use the GitHub contents API, one file per commit. GitHub rejects a write based on an old version, and the worker retries with the current one. A file counts as synced only after the remote bytes match. Approval is tied to the file's SHA-256.
 
+- **Session records** are split at 600 KB, because GitHub cannot return files over 1 MB. Finished parts never change, so only the last part and `progress.md` are uploaded again. Restricted names are searched before masking, so a mask cannot hide one.
 - **The status index** covers every project without setup. It is rebuilt from counters, uploaded at most every 10 minutes and only when something changed. `status/SESSION_INDEX.md` shows locally which code is which session.
 
 ## What each layer records
 
-| | Transcript archive | `claude-rec` |
+| | Transcript archive | Screen recording |
 | --- | --- | --- |
 | Prompts, replies, tool calls and results, timestamps | yes | as drawn on screen |
 | Subagents, background tasks, large tool output files | yes | only what is shown |
 | Output of a command that was killed before finishing | no | if it was shown |
+| Every line of long output | yes | no, Claude Code folds it on screen |
 | Permission and trust prompts, banners, progress text | no | yes |
-| Sessions covered | all | only those started with `claude-rec` |
+| Sessions covered | all | started from PowerShell, or with `claude-rec` |
 
-Claude Code has no supported way to record its screen from outside, and an already open window cannot be recorded afterwards. The wrapper is opt-in because replacing the `claude` command could stop Claude Code from starting. Hidden model reasoning is left out of the Markdown.
+Claude Code has no supported way to record its screen from outside, and an already open window cannot be recorded afterwards. In PowerShell, `claude` is an alias to a small native launcher. A PowerShell function would swallow the `--` argument. If there is no terminal or recording cannot start, Claude Code runs without it. Recordings stay on this computer and are never uploaded. Hidden model reasoning is left out of the Markdown.

@@ -1,7 +1,21 @@
 # Final report
 
-Local recording is repaired and no longer depends on hooks. 21 of 22 tests passed and one was not tested, see [TEST_REPORT](TEST_REPORT.md).
+Local recording is complete and needs no setup per project. Complete records reach GitHub automatically, tested end to end with a synthetic project. Real projects are not switched to automatic sync, because company policy requires review and authorization first.
 
-Before: a Stop hook wrote shortened logs and hid its errors. After: a supervised worker keeps full copies, reports its health and recovers by itself.
+The 60-minute stability run is still in progress. Results: [TEST_REPORT](TEST_REPORT.md). Each requirement: [REQUIREMENTS_TRACEABILITY_MATRIX](REQUIREMENTS_TRACEABILITY_MATRIX.md).
 
-Limits: up to 60 s delay; screen recording is opt-in; output of a command killed mid-run is not in the transcript; files wait for a person's approval; only anonymous session counts are uploaded automatically.
+## What changed
+
+- Before: a Stop hook wrote shortened logs and hid its errors.
+- Now: a supervised worker keeps full copies, reports its health, recovers by itself and uploads what is allowed.
+
+## Limits
+
+- New text is archived within about 60 seconds. GitHub follows within about 5 more minutes.
+- Output of a command killed before it finished is not in the transcript. It is in the screen recording if it was shown.
+- Claude Code folds long output on screen. The transcript archive has the full text.
+- Windows already open cannot be recorded afterwards. From cmd or Git Bash, start `claude-rec`.
+- Screen recordings and hidden model reasoning are never uploaded.
+- Masking finds known patterns only.
+- Failed tasks, blockers and next actions appear only as text, because Claude Code does not store them as fields.
+- Not tested: start after signing in to Windows, sleep mode, a real usage limit, recording inside VS Code, reading through ChatGPT.

@@ -13,20 +13,31 @@ Files leave this computer only after a person approved that exact content (the a
 The one automatic upload is SESSION_STATUS.md: anonymous codes, times and counts in a fixed layout, never any text from a
 session. It is off unless sync_target.json contains "status_index": true.
 
+Complete session records can be synced per project (sync_projects.json). Default is "review": one command approves everything
+staged so far. "auto" needs a recorded authorization with an expiry date, otherwise the project falls back to review.
+
 Commands: worker | once | watchdog | health | show SID | search TEXT | pending | approve NAME --reviewer WHO
+          review PROJECT | approve-project PROJECT --reviewer WHO | verify-project PROJECT
 """
+import tempfile
 import argparse, base64, datetime as dt, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
+TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
+FORMAT = 4                                                # raise when counting or staging rules change: everything is recomputed
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 60)
 STALE_S = max(180.0, INTERVAL * 3)
 ACTIVE_S = 15 * 60
 INDEX_EVERY = float(os.environ.get("CC_ARCHIVE_INDEX_EVERY") or 600)
 INDEX_DAYS = 14
+DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 300)
+PART = 600_000                                            # bytes; GitHub cannot return files over 1 MB
+MAX_UPLOADS = 40
+FINISH_S = float(os.environ.get("CC_ARCHIVE_FINISH_S") or 600)
 INDEX_NAME = "SESSION_STATUS.md"
 MAX_BACKOFF = 3600
 TAIL = 4096
@@ -111,6 +122,9 @@ def db():
         subagents INT DEFAULT 0, tasks TEXT DEFAULT '{}');
       CREATE TABLE IF NOT EXISTS outbox(name TEXT PRIMARY KEY, sha TEXT, reviewer TEXT, approved_at TEXT, state TEXT,
         commit_sha TEXT, verified_at TEXT);
+      CREATE TABLE IF NOT EXISTS staged(sid TEXT PRIMARY KEY, project TEXT, mark TEXT, state TEXT, redactions INT, at TEXT);
+      CREATE TABLE IF NOT EXISTS detail(path TEXT PRIMARY KEY, sid TEXT, project TEXT, sha TEXT, approved_sha TEXT DEFAULT '',
+        reviewer TEXT DEFAULT '', synced_sha TEXT DEFAULT '', commit_sha TEXT DEFAULT '', verified_at TEXT DEFAULT '', bytes INT);
     """)
     return c
 
@@ -200,6 +214,8 @@ def index(c, sid, project, entries):
             s["project"] = Path(e["cwd"]).name if s["project"] == project else s["project"]
         s["api_errors"] += bool(e.get("isApiErrorMessage"))
         s["compactions"] += e.get("subtype") == "compact_boundary"
+        if e.get("type") not in ("user", "assistant"):     # "api-request-blob" entries repeat messages already counted
+            continue
         content = (e.get("message") or {}).get("content")
         if e.get("type") == "user" and isinstance(content, str) and not e.get("isMeta"):
             s["prompts"] += 1
@@ -256,7 +272,9 @@ def archive_file(c, src, rel):
         data = src.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         if row and digest != tail:
-            gen += 1
+            old = _gen_path(RAW, rel, gen)
+            if not (old.exists() and data.startswith(old.read_bytes())):   # only grown: the new copy contains the old one
+                gen += 1
         if not row or digest != tail:
             write_atomic(_gen_path(RAW, rel, gen), data)
         off, tail = len(data), digest
@@ -292,10 +310,77 @@ def archive_file(c, src, rel):
     return True
 
 
+ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b[()][0-9A-Z]|\x1b[@-_78=>]")
+
+
+def cast_to_text(path):
+    """Readable version of a terminal recording. Cursor moves are dropped, so redrawn lines can appear more than once."""
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        next(f, None)
+        for ln in f:
+            try:
+                e = json.loads(ln)
+            except ValueError:                            # last line cut off when the window was closed
+                continue
+            if e[1] == "o":
+                out.append(e[2])
+    write_atomic(Path(path).with_suffix(".txt"), ANSI.sub("", "".join(out)))
+
+
+def finish_recordings(c):
+    for p in (ROOT / "terminal").glob("*.cast"):
+        t, m, key = p.with_suffix(".txt"), p.stat().st_mtime, "cast:" + p.name
+        if time.time() - m > FINISH_S and (not t.exists() or t.stat().st_mtime < m) and due(c, key):
+            try:
+                cast_to_text(p)
+                succeeded(c, key, "terminal")
+                c.commit()
+            except Exception as ex:
+                failed(c, key, "terminal", ex)
+
+
+def sources(c):
+    for src in SRC.rglob("*"):
+        yield src, src.relative_to(SRC).as_posix()
+    home = {Path(r["rel"]).stem: Path(r["rel"]).parts[0] for r in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl'").fetchall()
+            if len(Path(r["rel"]).parts) == 2}
+    for src in TASKS.glob("*/*/tasks/*.output"):
+        sid = src.parent.parent.name
+        if sid in home and not src.is_symlink():
+            try:
+                st = src.stat()
+            except FileNotFoundError:
+                continue
+            if st.st_size < 50_000_000 or time.time() - st.st_mtime > 600:       # very large output is copied when it is finished
+                yield src, f"{home[sid]}/{sid}/tasks/{src.name}"
+
+
+def reindex(c):
+    """Recount every session from the archived raw copies after the counting rules changed."""
+    if c.execute("PRAGMA user_version").fetchone()[0] >= FORMAT:
+        return
+    c.execute("DELETE FROM sessions")
+    for f in c.execute("SELECT * FROM files WHERE rel LIKE '%.jsonl'").fetchall():
+        parts = Path(f["rel"]).parts
+        if len(parts) != 2:
+            continue
+        entries = []
+        for ln in _gen_path(RAW, f["rel"], f["gen"]).read_bytes().splitlines():
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(e, dict):
+                entries.append(e)
+        index(c, Path(f["rel"]).stem, parts[0], entries)
+    c.execute(f"PRAGMA user_version={FORMAT}")
+    c.commit()
+
+
 def scan(c):
     changed = errors = 0
-    for src in SRC.rglob("*"):
-        rel = src.relative_to(SRC).as_posix()
+    for src, rel in sources(c):
         key = "file:" + rel
         try:
             if not src.is_file() or "/memory/" in f"/{rel}" or not due(c, key):
@@ -321,17 +406,20 @@ PERSONAL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]{2,}\b|\b(?:10|172\.(?:1[6-9]|2\
                       r"|(?i:[a-z]:[\\/]+users[\\/]+[\w.\-]+)|\b[A-Z][12]\d{8}\b|\b09\d{2}-?\d{3}-?\d{3}\b")
 
 
+def restricted_terms():
+    p = ROOT / "restricted_terms.txt"
+    if not p.exists():
+        return None
+    return [t.strip().lower() for t in p.read_text(encoding="utf-8").splitlines() if t.strip() and not t.strip().startswith("#")]
+
+
 def violations(text):
     out = [f"secret-like text on line {text[:m.start()].count(chr(10)) + 1}" for m in SECRET.finditer(text)]
     out += [f"personal or internal identifier on line {text[:m.start()].count(chr(10)) + 1}" for m in PERSONAL.finditer(text)]
-    terms = ROOT / "restricted_terms.txt"
-    if not terms.exists():
+    terms = restricted_terms()
+    if terms is None:
         return out + ["restricted_terms.txt is missing, refusing to approve"]
-    for t in terms.read_text(encoding="utf-8").splitlines():
-        t = t.strip()
-        if t and not t.startswith("#") and t.lower() in text.lower():
-            out.append("restricted client term")
-    return out
+    return out + ["restricted client term" for t in terms if t in text.lower()]
 
 
 def approve(c, name, reviewer):
@@ -369,7 +457,7 @@ def upload(t, name, data):
         if "404" not in str(ex):
             raise
         cur = {}
-    if base64.b64decode(cur.get("content", "")) == data:
+    if cur and base64.b64decode(cur.get("content", "")) == data:
         return gh_api(f"repos/{t['repo']}/commits?path={t['dir']}/{name}&per_page=1&sha={t['branch']}")[0]["sha"]
     body = {"message": f"status: {name}", "branch": t["branch"], "content": base64.b64encode(data).decode()}
     if cur.get("sha"):
@@ -437,6 +525,7 @@ def sync(c):
         return
     t = json.loads(cfg.read_text(encoding="utf-8"))
     publish_index(c, t)
+    sync_detail(c, t)
     for row in c.execute("SELECT * FROM outbox WHERE state='approved'").fetchall():
         name, key, f = row["name"], "sync:" + row["name"], OUTBOX / "approved" / row["name"]
         if not due(c, key):
@@ -454,6 +543,209 @@ def sync(c):
             c.commit()
         except Exception as ex:
             failed(c, key, "sync", ex)
+
+
+# ---------------------------------------------------------------- complete session records, per project
+KEY_BLOCK = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+MORE_SECRETS = re.compile(r"(?i)\bbearer\s+[\w.~+/=-]{12,}|://[^\s/:@]+:[^\s/@]+@"
+                          r"|\"(?:[\w-]*(?:password|passwd|secret|token|api[_-]?key|cookie|credential)[\w-]*)\"\s*:\s*\"[^\"]{4,}\"")
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
+
+
+_USER = re.escape(HOME.name)
+HOME_PATH = re.compile(rf"(?i)(?:[a-z]:|/[a-z])?[\\/]+users[\\/]+{_USER}(?![\w.-])|[a-z]--users-{re.escape(re.sub(r'[^A-Za-z0-9]', '-', HOME.name))}(?![A-Za-z0-9])")
+
+
+_ORG = [re.escape(d.name) for d in HOME.glob("OneDrive - *")]     # the organisation's name is part of this folder's name
+_ORG += [re.escape(re.sub(r"[^A-Za-z0-9]", "-", d.name)) for d in HOME.glob("OneDrive - *")]
+ORG_FOLDER = re.compile(rf"(?i)(?<=~)([\\/]+|-)(?:{'|'.join(_ORG) or '(?!)'})")
+ACCOUNT = re.compile(rf"(?i)(?<![A-Za-z0-9]){_USER}(?![A-Za-z0-9])")
+
+
+def neutral(text):
+    """Remove text injected by the tool itself, and this computer's home folder, OneDrive folder and account names."""
+    return ACCOUNT.sub("user", ORG_FOLDER.sub(r"\1OneDrive", HOME_PATH.sub("~", REMINDER.sub("", text))))
+
+
+def clean(text):
+    """Mask secrets and identifiers. Returns the text and the number of masks."""
+    text, n = neutral(text), 0
+    for rx in (KEY_BLOCK, MORE_SECRETS, SECRET, PERSONAL):
+        text, k = rx.subn("[REDACTED]", text)
+        n += k
+    return text, n
+
+
+def sync_projects():
+    try:
+        items = json.loads((ROOT / "sync_projects.json").read_text(encoding="utf-8"))["projects"]
+    except FileNotFoundError:
+        return []
+    out = []
+    for p in items:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", p.get("name", "")) or not p.get("path"):
+            raise ValueError("sync_projects.json: every project needs a path and a plain name")
+        granted = p.get("mode") == "auto" and p.get("authorized_by") and p.get("authorization_ref") \
+            and p.get("valid_until", "") >= dt.date.today().isoformat()
+        out.append({"name": p["name"], "path": p["path"], "mode": "auto" if granted else "review"})
+    return out
+
+
+def _norm(p):
+    return str(p).replace("\\", "/").rstrip("/").lower()
+
+
+def _parts(name, text):
+    """Split at line ends. Earlier parts do not change when the session grows, so only the last one is uploaded again."""
+    out, buf, size = [], [], 0
+    for ln in text.splitlines(keepends=True):
+        pieces = [ln[i:i + PART // 4] for i in range(0, len(ln), PART // 4)]      # a very long line is cut; 4 bytes per character at most
+        for x in pieces:
+            n = len(x.encode("utf-8", "replace"))
+            if buf and size + n > PART:
+                out.append("".join(buf))
+                buf, size = [], 0
+            buf.append(x)
+            size += n
+    if buf or not out:
+        out.append("".join(buf))
+    return {f"{name}-{i:04d}.md": t for i, t in enumerate(out, 1)}
+
+
+def _progress(s, entries, files):
+    """Task list, counts and the latest messages of one session on one page."""
+    tasks, status, last = [], {}, {}
+    for e in entries:
+        if e.get("type") not in ("user", "assistant"):
+            continue
+        content = (e.get("message") or {}).get("content")
+        if isinstance(content, str) and e.get("type") == "user" and not e.get("isMeta"):
+            last["user"] = content
+        for b in content if isinstance(content, list) else []:
+            if b.get("type") == "text" and not e.get("isMeta"):
+                last[e.get("type")] = b.get("text", "")
+            elif b.get("type") == "tool_use":
+                i = b.get("input") or {}
+                if b.get("name") == "TodoWrite":
+                    tasks = [x.get("content", "") for x in i.get("todos") or []]
+                    status = {str(n): x.get("status") for n, x in enumerate(i.get("todos") or [], 1)}
+                elif b.get("name") == "TaskCreate":
+                    tasks.append(i.get("subject", ""))
+                elif b.get("name") == "TaskUpdate" and i.get("status"):
+                    status[str(i.get("taskId"))] = i["status"]
+    short = lambda x: x if len(x) <= 20_000 else x[:20_000] + "\n\n(continues in the session files below)"
+    _, cells = session_row(s)
+    cells.pop(1)                                          # "active" depends on the clock, not on the record
+    head = [k.strip() for k in COLS.split("|") if k.strip() != "State"]
+    state = lambda n: status.get(str(n), "pending")
+    names = lambda want: [t for n, t in enumerate(tasks, 1) if state(n) == want]
+    done = len(names("completed"))
+    return "\n".join(["# Progress", "", *[f"- {k}: {v}" for k, v in zip(head, cells)],
+                      f"- Session start (UTC): {s['started'][:16].replace('T', ' ')}",
+                      *([f"- Current task: {'; '.join(names('in_progress')) or 'none marked as running'}",
+                         f"- Tasks: {done} completed, {len(names('in_progress'))} running, {len(names('pending'))} pending"] if tasks else []),
+                      f"- Progress: {f'{done} of {len(tasks)} tasks ({round(100 * done / len(tasks))}%)' if tasks else 'no task list in this session'}",
+                      "", "## Tasks", "", *[f"- [{'x' if state(n) == 'completed' else ' '}] {t} ({state(n)})"
+                                            for n, t in enumerate(tasks, 1)],
+                      "", "## Latest prompt", "", short(last.get("user", "")), "", "## Latest reply", "", short(last.get("assistant", "")), "",
+                      "## Files", "", *[f"- {f}" for f in files], ""])
+
+
+def stage(c, p):
+    enc = re.sub(r"[^A-Za-z0-9]", "-", p["path"].replace("\\", "/").rstrip("/"))
+    terms = restricted_terms()
+    for row in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl'").fetchall():
+        parts = Path(row["rel"]).parts
+        if len(parts) != 2 or not (parts[0].lower() == enc.lower() or parts[0].lower().startswith(enc.lower() + "-")):
+            continue
+        sid = Path(row["rel"]).stem
+        own = c.execute("SELECT * FROM files WHERE rel=? OR rel LIKE ? ORDER BY rel", (row["rel"], f"{parts[0]}/{sid}/%")).fetchall()
+        mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"]] for f in own] + [p["path"], p["name"], terms, FORMAT]).encode()).hexdigest()
+        old = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
+        if old and old["mark"] == mark:
+            continue
+        entries, texts = [], {}
+        for f in own:
+            rel = Path(f["rel"])
+            for g in range(1, f["gen"] + 1):
+                tag = f"-gen{g}" if g > 1 else ""
+                if rel.suffix == ".jsonl":
+                    raw = _gen_path(RAW, rel, g).read_bytes()
+                    if len(rel.parts) == 2:
+                        entries += [json.loads(x) for x in raw.splitlines() if x.startswith(b"{")]
+                    name = "session" if len(rel.parts) == 2 else rel.stem
+                    texts[re.sub(r"[^\w-]", "_", name) + tag] = _gen_path(MD, rel, g, ".md").read_text(encoding="utf-8")
+                elif rel.suffix in (".txt", ".output"):
+                    texts["output-" + re.sub(r"[^\w-]", "_", rel.stem) + tag] = _gen_path(RAW, rel, g).read_text(encoding="utf-8", errors="replace")
+        dirs = {_norm(e["cwd"]) for e in entries if e.get("cwd")}
+        root, state = _norm(p["path"]), "staged"
+        if terms is None:
+            state = "held: restricted_terms.txt is missing"
+        elif not dirs or any(d != root and not d.startswith(root + "/") for d in dirs):
+            state = "held: the session also worked outside this project"
+        elif any(t in x for x in map(str.lower, map(neutral, texts.values())) for t in terms):   # before masking, so masks hide nothing
+            state = "held: contains a restricted term"
+        n = 0
+        if state == "staged":
+            docs = {}
+            for name, text in texts.items():
+                text, k = clean(text)
+                n += k
+                docs.update(_parts(name, text))
+            text, k = clean(_progress(c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone(), entries, sorted(docs)))
+            docs["progress.md"] = text
+            for name, text in docs.items():
+                path, data = f"{p['name']}/{code('s', sid)}/{name}", text.encode("utf-8", "replace")
+                write_atomic(OUTBOX / "detail" / path, data)
+                c.execute("INSERT INTO detail(path,sid,project,sha,bytes) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET sha=excluded.sha, bytes=excluded.bytes",
+                          (path, sid, p["name"], hashlib.sha256(data).hexdigest(), len(data)))
+        c.execute("INSERT OR REPLACE INTO staged VALUES(?,?,?,?,?,?)", (sid, p["name"], mark, state, n, now()))
+        c.commit()
+
+
+RELEASABLE = "sha<>synced_sha AND sid IN (SELECT sid FROM staged WHERE state='staged')"
+
+
+def sync_detail(c, t):
+    left = MAX_UPLOADS
+    for p in sync_projects():
+        key = "stage:" + p["name"]
+        if due(c, key):
+            try:
+                stage(c, p)
+                succeeded(c, key, "stage")
+                c.commit()
+            except Exception as ex:
+                c.rollback()
+                failed(c, key, "stage", ex)
+        for d in c.execute(f"SELECT * FROM detail WHERE project=? AND {RELEASABLE} ORDER BY path", (p["name"],)).fetchall():
+            key = "detail:" + d["path"]
+            if left <= 0 or not due(c, key) or (p["mode"] != "auto" and d["approved_sha"] != d["sha"]):
+                continue
+            if d["verified_at"] and time.time() - dt.datetime.fromisoformat(d["verified_at"]).timestamp() < DETAIL_EVERY:
+                continue
+            left -= 1
+            try:
+                data = (OUTBOX / "detail" / d["path"]).read_bytes()
+                if hashlib.sha256(data).hexdigest() != d["sha"]:
+                    raise RuntimeError("staged file was changed; it will not be uploaded")
+                commit = upload(t, d["path"], data)
+                c.execute("UPDATE detail SET synced_sha=?, commit_sha=?, verified_at=? WHERE path=?", (d["sha"], commit, now(), d["path"]))
+                succeeded(c, key, "detail", d["sid"])
+                c.commit()
+            except Exception as ex:
+                failed(c, key, "detail", ex, d["sid"])
+
+
+def verify_project(c, name):
+    t = json.loads((ROOT / "sync_target.json").read_text(encoding="utf-8"))
+    bad = 0
+    for d in c.execute("SELECT * FROM detail WHERE project=? AND synced_sha<>'' ORDER BY path", (name,)).fetchall():
+        remote = base64.b64decode(gh_api(f"repos/{t['repo']}/contents/{t['dir']}/{d['path']}?ref={t['branch']}")["content"])
+        ok = hashlib.sha256(remote).hexdigest() == d["synced_sha"]
+        bad += not ok
+        print(f"{'same' if ok else 'DIFFERENT'} {len(remote)} {d['path']} https://github.com/{t['repo']}/commit/{d['commit_sha']}")
+    return bad
 
 
 # ---------------------------------------------------------------- health
@@ -476,8 +768,7 @@ def health(c):
     age = time.time() - beat.get("t", 0)
     known = {r["rel"]: r for r in c.execute("SELECT rel,size,mtime,off,gen FROM files")}
     lag, bad_copy = [], []
-    for src in SRC.rglob("*"):
-        rel = src.relative_to(SRC).as_posix()
+    for src, rel in sources(c):
         try:
             if not src.is_file() or "/memory/" in f"/{rel}":
                 continue
@@ -494,6 +785,17 @@ def health(c):
     fails = [dict(r) for r in c.execute("SELECT * FROM fails")]
     out = {s: c.execute("SELECT COUNT(*) FROM outbox WHERE state=?", (s,)).fetchone()[0] for s in ("approved", "synced")}
     out["pending_review"] = len(list((OUTBOX / "pending").glob("*"))) if (OUTBOX / "pending").exists() else 0
+    try:
+        auto = [p["name"] for p in sync_projects() if p["mode"] == "auto"]
+        cfg_error = ""
+    except Exception as ex:
+        auto, cfg_error = [], f"{type(ex).__name__}: {ex}"
+    one = lambda q, *a: c.execute(q, a).fetchone()[0]
+    marks = ",".join("?" * len(auto)) or "''"
+    detail = {"uploaded": one("SELECT COUNT(*) FROM detail WHERE synced_sha<>''"),
+              "queued": one(f"SELECT COUNT(*) FROM detail WHERE {RELEASABLE} AND (approved_sha=sha OR project IN ({marks}))", *auto),
+              "waiting_for_review": one(f"SELECT COUNT(*) FROM detail WHERE {RELEASABLE} AND approved_sha<>sha AND project NOT IN ({marks})", *auto),
+              "held_sessions": one("SELECT COUNT(*) FROM staged WHERE state LIKE 'held%'")}
     last = c.execute("SELECT * FROM outbox WHERE state='synced' ORDER BY verified_at DESC LIMIT 1").fetchone()
     idx = c.execute("SELECT commit_sha, verified_at FROM outbox WHERE state='index'").fetchone()
     hooks, alerts = hook_state(), []
@@ -505,11 +807,13 @@ def health(c):
         alerts.append(f"{len(bad_copy)} archive copies are missing or short")
     if not hooks["present"] or hooks["disabled"]:
         alerts.append("logger hooks are missing or disabled (the archive itself does not need them)")
+    if cfg_error:
+        alerts.append(f"sync_projects.json: {cfg_error}")
     if fails:
         alerts.append(f"{len(fails)} items are waiting for a retry")
     return {"at": now(), "ok": not alerts, "alerts": alerts, "worker_pid": beat.get("pid"), "heartbeat_age_s": int(age),
             "files": len(known), "not_archived": lag[:20], "bad_copies": bad_copy[:20], "retrying": fails[:20],
-            "hooks": hooks, "outbox": out, "last_sync": dict(last) if last else None, "status_index": dict(idx) if idx else None, "last_archived":
+            "hooks": hooks, "outbox": out, "detail": detail, "last_sync": dict(last) if last else None, "status_index": dict(idx) if idx else None, "last_archived":
             (c.execute("SELECT MAX(at) FROM files").fetchone()[0])}
 
 
@@ -522,9 +826,10 @@ def write_status(c):
         *[f"- Alert: {a}" for a in h["alerts"]], f"- Worker: pid {h['worker_pid']}, heartbeat {h['heartbeat_age_s']}s ago",
         f"- Files archived: {h['files']}, last at {h['last_archived']}", f"- Logger hooks on: {', '.join(h['hooks']['present'])}", ""]))
     write_atomic(STATUS / "SYNC_STATUS.md", "\n".join([
-        "# GitHub sync", "", "Files need a person's approval. The anonymous session status is automatic.", "",
+        "# GitHub sync", "", "Files and session records need a person's approval, except projects with a recorded authorization. The anonymous session status is automatic.", "",
         f"- Session status last uploaded: {ix.get('verified_at', 'never')} {ix.get('commit_sha', '')}",
-        f"- Waiting for review: {h['outbox']['pending_review']}", f"- Approved, not yet uploaded: {h['outbox']['approved']}",
+        *[f"- Session records, {k.replace('_', ' ')}: {v}" for k, v in h["detail"].items()],
+        f"- Single files waiting for review: {h['outbox']['pending_review']}", f"- Approved, not yet uploaded: {h['outbox']['approved']}",
         f"- Uploaded and verified: {h['outbox']['synced']}",
         f"- Last verified upload: {ls.get('verified_at', 'none')} {ls.get('name', '')} {ls.get('commit_sha', '')}", ""]))
     rows = ["# Sessions", "", "Local only. Prompts include automatic messages. Task counts come from the session's own list; blank means none.", "",
@@ -537,7 +842,9 @@ def write_status(c):
 
 
 def cycle(c):
+    reindex(c)
     changed, errors = scan(c)
+    finish_recordings(c)
     sync(c)
     write_atomic(BEAT, json.dumps({"t": time.time(), "pid": os.getpid(), "at": now(), "changed": changed, "errors": errors}))
     write_status(c)
@@ -567,9 +874,10 @@ def watchdog():
     c = db()
     h = health(c)
     restarted = False
-    if h["heartbeat_age_s"] > STALE_S:
-        probe = SingleInstance("worker.lock")
-        if probe.acquire():                               # nobody holds the lock: the worker is really gone
+    probe = SingleInstance("worker.lock")
+    gone = probe.acquire()                                # nobody holds the lock: the worker is really gone
+    if gone or h["heartbeat_age_s"] > STALE_S:
+        if gone:
             probe.release()
             exe = Path(sys.executable).with_name("pythonw.exe")
             subprocess.Popen([str(exe if exe.exists() else sys.executable), os.path.abspath(__file__), "worker"],
@@ -588,7 +896,8 @@ def watchdog():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["worker", "once", "watchdog", "health", "show", "search", "pending", "approve"])
+    ap.add_argument("cmd", choices=["worker", "once", "watchdog", "health", "show", "search", "pending", "approve",
+                                    "review", "approve-project", "verify-project"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--reviewer")
     a = ap.parse_args()
@@ -625,6 +934,19 @@ def main():
         if not a.arg or not a.reviewer:
             raise SystemExit("usage: approve NAME --reviewer WHO")
         approve(c, a.arg, a.reviewer)
+    elif a.cmd == "review":
+        for r in c.execute("SELECT * FROM staged WHERE project=? ORDER BY at", (a.arg,)):
+            print(f"{code('s', r['sid'])} {r['state']}, {r['redactions']} masked")
+        for d in c.execute(f"SELECT * FROM detail WHERE project=? AND approved_sha<>sha AND {RELEASABLE} ORDER BY path", (a.arg,)):
+            print(OUTBOX / "detail" / d["path"], d["bytes"], "bytes")
+    elif a.cmd == "approve-project":
+        if not a.arg or not a.reviewer:
+            raise SystemExit("usage: approve-project PROJECT --reviewer WHO")
+        n = c.execute(f"UPDATE detail SET approved_sha=sha, reviewer=? WHERE project=? AND approved_sha<>sha AND {RELEASABLE}", (a.reviewer, a.arg)).rowcount
+        c.commit()
+        print(f"approved {n} files as they are now; later changes need a new approval")
+    elif a.cmd == "verify-project":
+        raise SystemExit(1 if verify_project(c, a.arg) else 0)
 
 
 if __name__ == "__main__":

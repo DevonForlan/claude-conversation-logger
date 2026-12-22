@@ -44,7 +44,7 @@ class Base(unittest.TestCase):
         self.src.mkdir(); self.gh.mkdir()
         (self.gh / "gh.py").write_text(FAKE_GH); self.mode("ok")
         (t / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "x cc_global_log.py"}]}]}}))
-        self.env = {**os.environ, "CC_ARCHIVE_ROOT": str(self.root), "CC_ARCHIVE_SRC": str(self.src), "PYTHONUTF8": "1",
+        self.env = {**os.environ, "CC_ARCHIVE_ROOT": str(self.root), "CC_ARCHIVE_SRC": str(self.src), "CC_ARCHIVE_TASKS": str(t / "tasks"), "PYTHONUTF8": "1",
                     "CC_ARCHIVE_SETTINGS": str(t / "settings.json"), "CC_ARCHIVE_INTERVAL": "0.2",
                     "CC_ARCHIVE_GH": str(self.gh / "gh.py"), "FAKE_GH_DIR": str(self.gh)}
         self.procs = []
@@ -144,8 +144,6 @@ class Archive(Base):
         self.start().wait(10)                                        # a second worker leaves at once
         self.assertIsNone(p.poll())
         p.kill(); p.wait(); self.put("p/s.jsonl", prompt("b"))
-        b = json.loads((self.root / "heartbeat.json").read_text()); b["t"] -= 9999
-        (self.root / "heartbeat.json").write_text(json.dumps(b))
         self.assertTrue(json.loads(self.run_("watchdog").stdout)["restarted"])
         self.wait(lambda: b'"b"' in self.raw("p/s.jsonl"))
         pid = json.loads((self.root / "heartbeat.json").read_text())["pid"]
@@ -225,6 +223,100 @@ class StatusIndex(Base):
         self.target(False); self.run_("once"); self.assertFalse((self.gh / "store.json").exists())
         self.target(True); self.mode("offline"); self.run_("once"); self.assertFalse(self.health()["ok"])
         self.mode("ok"); time.sleep(0.4); self.run_("once"); self.assertEqual(self.remote()[1], 1); self.assertTrue(self.health()["ok"])
+
+
+class Detail(Base):
+    def setUp(self):
+        super().setUp(); self.env["CC_ARCHIVE_DETAIL_EVERY"] = "0"; self.root.mkdir()
+        (self.root / "restricted_terms.txt").write_text("ClientCorp\n")
+        (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main"}))
+        self.cfg()
+
+    def cfg(self, **kw):
+        p = {"path": "C:/demo/project-a", "name": "demo", "mode": "auto", "authorized_by": "x", "authorization_ref": "y", "valid_until": "2999-01-01", **kw}
+        (self.root / "sync_projects.json").write_text(json.dumps({"projects": [p]}))
+
+    def store(self):
+        f = self.gh / "store.json"
+        return {k: (base64.b64decode(v["content"]).decode(), v["n"]) for k, v in json.loads(f.read_text()).items()} if f.exists() else {}
+
+    def text(self): return "".join(v[0] for k, v in sorted(self.store().items()) if "/session-" in k)
+
+    def test_authorized_project_syncs_everything_incrementally(self):
+        big = "\n".join(f"line {i}" for i in range(90000)); S = "C--demo-project-a/s1"
+        self.put(S + ".jsonl", prompt("PROMPT-1") + line("assistant", message={"content": [{"type": "text", "text": "REPLY-1"},
+            {"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "CMD-1"}},
+            {"type": "tool_use", "id": "a", "name": "TaskCreate", "input": {"subject": "TASK-A"}},
+            {"type": "tool_use", "id": "b", "name": "TaskCreate", "input": {"subject": "TASK-B"}},
+            {"type": "tool_use", "id": "c", "name": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}}]})
+            + line("user", message={"content": [{"type": "tool_result", "content": "x"}]}, toolUseResult={"stdout": big, "stderr": "ERR-1"}))
+        self.put(S + "/subagents/agent-1.jsonl", prompt("SUBAGENT-1")); self.put(S + "/tool-results/b1.txt", "BACKGROUND-1")
+        self.run_("once"); st = self.store(); t = self.text()
+        for m in ("PROMPT-1", "REPLY-1", "CMD-1", "ERR-1", big): self.assertIn(m, t)
+        rest = "".join(v[0] for v in st.values())
+        for m in ("SUBAGENT-1", "BACKGROUND-1", "1 of 2 tasks (50%)", "1 completed, 0 running, 1 pending", "Session start (UTC): 20", "- [x] TASK-A", "- [ ] TASK-B"): self.assertIn(m, rest)
+        self.run_("once"); self.assertEqual(self.store(), st)                       # no duplicate uploads
+        self.put(S + ".jsonl", prompt("PROMPT-2")); self.run_("once"); new = self.store()
+        changed = [k for k in new if new[k] != st.get(k)]; self.assertIn("PROMPT-2", self.text())
+        self.assertEqual(sorted(k.split("/")[-1][:8] for k in changed), ["progress", "session-"])   # earlier parts untouched
+        self.assertEqual(self.run_("verify-project", "demo").returncode, 0)
+
+    def test_review_mode_and_expired_authorization_wait(self):
+        S = "C--demo-project-a/s1.jsonl"; self.put(S, prompt("ONE"))
+        for kw in ({"mode": "review"}, {"valid_until": "2020-01-01"}, {"authorized_by": ""}, {"authorization_ref": ""}):
+            self.cfg(**kw); self.run_("once"); self.assertEqual(self.store(), {}, kw)
+        self.assertEqual(self.health()["detail"]["waiting_for_review"], 2)
+        self.run_("approve-project", "demo", "--reviewer", "me"); self.run_("once"); self.assertIn("ONE", self.text())
+        self.put(S, prompt("TWO")); self.run_("once"); self.assertNotIn("TWO", self.text())         # new text needs a new approval
+
+    def test_sensitive_sessions_are_held_or_masked(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("about clientcorp"))
+        self.put("C--demo-project-a/s2.jsonl", prompt("ok") + line("user", message={"content": "moved"}, cwd="C:/demo/other"))
+        self.put("C--demo-project-ab/s3.jsonl", line("user", message={"content": "neighbour"}, cwd="C:/demo/project-ab"))
+        self.put("C--other/s4.jsonl", line("user", message={"content": "unlisted"}, cwd="C:/other"))
+        self.run_("once"); self.assertEqual(self.store(), {}); self.assertEqual(self.health()["detail"]["held_sessions"], 2)
+        bad = ["hunter2222", "ghp_" + "a" * 36, "10.1.2.3", "me@example.com", "abc.def.ghi-jkl", "pa55word", "MIIEKEY", "INJECTED"]
+        self.put("C--demo-project-a/s5.jsonl", prompt("KEEP password = hunter2222 " + bad[1] + " 10.1.2.3 me@example.com Authorization: Bearer abc.def.ghi-jkl "
+                 '{"db_password": "pa55word"} <system-reminder>INJECTED</system-reminder>\n-----BEGIN RSA PRIVATE KEY-----\nMIIEKEY\n-----END RSA PRIVATE KEY-----\nEND'))
+        self.run_("once"); t = "".join(v[0] for v in self.store().values()); self.assertIn("KEEP", t); self.assertIn("END", t)
+        for b in bad: self.assertNotIn(b, t)
+
+    def test_own_home_folder_is_masked_but_client_terms_still_hold(self):
+        u = Path.home().name; (self.root / "restricted_terms.txt").write_text(f"ClientCorp\nOrgName\n{u}\n" + "".join(d.name[11:] + "\n" for d in Path.home().glob("OneDrive - *")))
+        forms = [f"C:\\\\Users\\\\{u}\\\\a", f"C:\\Users\\{u}\\b", f"C:/Users/{u}/c", f"/c/Users/{u}/d", "C--Users-" + "".join(x if x.isalnum() else "-" for x in u) + "-e", f"drwxr-xr-x 1 {u} 1049089"]
+        forms += [f"C:/Users/{u}/{d.name}/x" for d in Path.home().glob("OneDrive - *")] + [f"C:\\Users\\{u}\\{d.name}\\x" for d in Path.home().glob("OneDrive - *")]
+        self.put("C--demo-project-a/s1.jsonl", prompt("KEEP " + " ".join(forms)))
+        self.put("C--demo-project-a/s2.jsonl", prompt(f"C:/Users/{u}/ClientCorp/x"))
+        self.put("C--demo-project-a/s3.jsonl", prompt(f"mail {u}@orgname.example"))
+        self.put("C--demo-project-a/s4.jsonl", prompt("mail someone@clientcorp.com"))
+        self.run_("once"); t = "".join(v[0] for v in self.store().values()); self.assertIn("KEEP", t); self.assertNotIn(u.lower(), t.lower())
+        self.assertEqual(self.health()["detail"]["held_sessions"], 3)
+
+    def test_repeated_request_copies_are_not_counted(self):
+        call = {"content": [{"type": "tool_use", "id": "a", "name": "TaskCreate", "input": {"subject": "ONLY-TASK"}}]}
+        self.put("C--demo-project-a/s1.jsonl", prompt("x") + line("assistant", message=call) + json.dumps({"type": "api-request-blob", "message": {"role": "assistant", **call}}) + "\n")
+        self.run_("once"); p = next(v[0] for k, v in self.store().items() if k.endswith("progress.md"))
+        self.assertEqual(p.count("ONLY-TASK"), 1); self.assertIn("- Tools: 1\n", p)
+
+    def test_background_output_is_archived_while_it_grows(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("x")); o = Path(self.env["CC_ARCHIVE_TASKS"]) / "h/s1/tasks/b1.output"; o.parent.mkdir(parents=True)
+        o.write_text("BG-1\n"); self.run_("once"); o.write_text("BG-1\nBG-2\n"); self.run_("once"); o.unlink(); self.run_("once")
+        raw = [f for f in (self.root / "raw").rglob("*b1*")]; self.assertEqual([f.read_text() for f in raw], ["BG-1\nBG-2\n"])
+        self.assertIn("BG-2", "".join(v[0] for v in self.store().values()))
+
+    def test_empty_output_file_uploads(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.put("C--demo-project-a/s1/tool-results/empty.txt", "")
+        self.run_("once"); self.assertEqual([v[0] for k, v in self.store().items() if "output-empty" in k], [""]); self.assertTrue(self.health()["ok"])
+
+    def test_parts_stay_below_the_github_limit(self):
+        zh = "\u6e2c\u8a66" * 700000 + "\n" + "\u6e2c\u8a66\n" * 200000
+        self.put("C--demo-project-a/s1.jsonl", prompt(zh)); self.run_("once")
+        self.assertIn(zh, self.text()); self.assertLess(max(len(v[0].encode()) for v in self.store().values()), 1_000_000)
+
+    def test_retry_after_failures(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("ONE"))
+        for m in ("offline", "reject", "corrupt"): self.mode(m); self.run_("once"); self.assertGreater(self.health()["detail"]["queued"], 0, m); time.sleep(0.9)
+        self.mode("ok"); time.sleep(0.8); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue(self.health()["ok"])
 
 
 class Hook(Base):

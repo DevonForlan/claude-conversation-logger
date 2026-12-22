@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (18 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (27 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |
@@ -10,21 +10,34 @@
 | 04 | Large stdout | PASS | Live 108,894 bytes; isolated 500,000 |
 | 05 | stderr | PASS | Live (Claude Code may merge it into the result text); isolated |
 | 06 | Failed command and exit code | PASS | Live, exit code 7 |
-| 07 | Background task | PASS | Live |
+| 07 | Background task | PASS | Live; raw output file also archived |
 | 08 | Subagent | PASS | Live, separate transcript archived |
 | 09 | Several sessions at once | PASS | Live 4; isolated 9 |
 | 10 | Several projects at once | PASS | Live 3; isolated 3 |
-| 11 | Network down | PASS | Isolated |
-| 12 | Push rejected or corrupted | PASS | Isolated |
+| 11 | Network down | PASS | Isolated; real GitHub, see 26a |
+| 12 | Push rejected or corrupted | PASS | Isolated; real GitHub, see 26b and 26c |
 | 13 | Worker killed | PASS | Isolated, and live through the scheduled watchdog |
 | 14 | Session ends normally | PASS | Live |
 | 15 | Session killed | PASS | Live; prompt and tool call kept, output of the unfinished command is not in the transcript |
 | 16 | Session resumed in a new process | PASS | Live |
 | 17 | Starts after Windows sign-in | NOT TESTED | Would have closed the user's work; the trigger is registered |
 | 18 | History backfill | PASS | Live, 521 of 521 files identical |
-| 19 | No duplicates | PASS | Isolated |
-| 20 | Sensitive-text filter | PASS | Isolated, 8 kinds of text |
-| 21 | Remote check | PASS | Live, session status commit read back and compared; approved files use the same upload code but were only tested with the simulated GitHub |
+| 19 | No duplicates | PASS | Isolated; real GitHub, see 26 |
+| 20 | Sensitive-text filter | PASS | Isolated: secrets and personal data masked; restricted names and work outside the project hold the session |
+| 21 | Remote check | PASS | Real GitHub. Absent before approval, identical after: [approved file](https://github.com/DevonForlan/claude-conversation-logs/commit/31cf849689f39059db1d60d4857c4a4ff4e405ec), [approved session](https://github.com/DevonForlan/claude-conversation-logs/commit/d3ceb3e667f280284e82dd3f4196e0d3b364a76d) |
 | 22 | Restricted project progress | PASS | Counts and codes only, read back from GitHub |
+| 23 | New project without setup | PASS | Live: a new folder appeared in the GitHub status index by itself |
+| 24a | Recording starts by itself in PowerShell | PASS | Live. `--`, piped input and exit codes also reach Claude unchanged |
+| 24b | Windows Terminal, window closed abruptly | PASS | Live; recorded up to the close, text version made by the worker |
+| 24c | Heavy output, stderr, screen updates, Chinese input | PASS | Synthetic program: 60,000 of 60,000 lines |
+| 24d | 20 s command, stderr, background task, subagent; killed during a command | PASS | Live |
+| 25 | Automatic sync of complete records | PASS | Real GitHub, synthetic project: [conversation](https://github.com/DevonForlan/claude-conversation-logs/commit/f05daf50970edb30c14d08a409e9615cd89bd68e), [12,000 lines of output](https://github.com/DevonForlan/claude-conversation-logs/commit/d751e8a921d956284ad6221d7ce581860efeb782), [subagent](https://github.com/DevonForlan/claude-conversation-logs/commit/fdfbd856b7efc3025d4fb926810dacccfc9103c5), [background task](https://github.com/DevonForlan/claude-conversation-logs/commit/e28435a540de9ca741c749b4825eb716df6220e6), [tasks](https://github.com/DevonForlan/claude-conversation-logs/commit/0a2c932ae471e6446d1ab206afd2721cab76ff64) |
+| 26a | Network down, then back | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/b01a3016b8189c0c778c09bf9d698e31c3c9e0ee) |
+| 26b | Login fails, then works | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/2c4a162ac939ac8be53f570e6e866e4d2aaf5e20) |
+| 26c | Push rejected, then accepted, same worker process | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/44ceb6f0994635cea3b35278f6307e4a59eba4d3) |
+| 26d | 6 sessions in 3 projects, worker killed after 2 of 12 uploads | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/dda4e54c2d2b1f3ce96f3acce8fd1c7d00eb3647) |
+| 27 | 60-minute stability run | RUNNING | Started 2026-12-22 15:55 |
+
+In test 26 every record was on GitHub exactly once afterwards and every file was identical. The first live run found three faults that the simulation had missed; they are in the changelog.
 
 The filter finds known patterns. It does not replace the human review.
