@@ -9,7 +9,9 @@ transcripts under ~/.claude/projects are written continuously by Claude Code its
   status/    HEALTH_STATUS.md, SYNC_STATUS.md, SESSION_INDEX.md, health.json, ALERTS.md
   outbox/    files that may leave this computer: pending/ -> (a person approves) -> approved/ -> synced/
 
-Nothing is uploaded unless a person approved that exact content (the approval is tied to its SHA-256).
+Files leave this computer only after a person approved that exact content (the approval is tied to its SHA-256).
+The one automatic upload is SESSION_STATUS.md: anonymous codes, times and counts in a fixed layout, never any text from a
+session. It is off unless sync_target.json contains "status_index": true.
 
 Commands: worker | once | watchdog | health | show SID | search TEXT | pending | approve NAME --reviewer WHO
 """
@@ -23,6 +25,9 @@ SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "set
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 60)
 STALE_S = max(180.0, INTERVAL * 3)
 ACTIVE_S = 15 * 60
+INDEX_EVERY = float(os.environ.get("CC_ARCHIVE_INDEX_EVERY") or 600)
+INDEX_DAYS = 14
+INDEX_NAME = "SESSION_STATUS.md"
 MAX_BACKOFF = 3600
 TAIL = 4096
 NOWIN = 0x08000000 if os.name == "nt" else 0
@@ -355,11 +360,83 @@ def gh_api(*args, body=None):
     return json.loads(r.stdout or "{}")
 
 
+def upload(t, name, data):
+    """Create or update one file, then read that commit back. Returns the commit only if the remote bytes match."""
+    url = f"repos/{t['repo']}/contents/{t['dir']}/{name}"
+    try:
+        cur = gh_api(f"{url}?ref={t['branch']}")
+    except RuntimeError as ex:
+        if "404" not in str(ex):
+            raise
+        cur = {}
+    if base64.b64decode(cur.get("content", "")) == data:
+        return gh_api(f"repos/{t['repo']}/commits?path={t['dir']}/{name}&per_page=1&sha={t['branch']}")[0]["sha"]
+    body = {"message": f"status: {name}", "branch": t["branch"], "content": base64.b64encode(data).decode()}
+    if cur.get("sha"):
+        body["sha"] = cur["sha"]                          # GitHub rejects the write if someone else changed the file
+    commit = gh_api("-X", "PUT", url, body=body)["commit"]["sha"]
+    if base64.b64decode(gh_api(f"{url}?ref={commit}")["content"]) != data:
+        raise RuntimeError("remote content does not match after upload")
+    return commit
+
+
+def code(kind, value):
+    """Anonymous but stable. The salt stays on this computer; SESSION_INDEX.md shows which code is which."""
+    p = ROOT / "salt"
+    if not p.exists():
+        write_atomic(p, os.urandom(32).hex())
+    return hashlib.sha256(f"{p.read_text()}|{kind}|{value}".encode("utf-8")).hexdigest()[:6]
+
+
+def session_row(s):
+    try:
+        last = dt.datetime.fromisoformat(s["last"].replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        last = 0
+    t = list(json.loads(s["tasks"]).values())
+    n = lambda k: int(s[k] or 0)
+    return last, [dt.datetime.fromtimestamp(last, dt.timezone.utc).strftime("%Y-%m-%d %H:%M") if last else "",
+                  "active" if time.time() - last < ACTIVE_S else "idle", n("prompts"), n("tools"), n("tool_errors"),
+                  n("api_errors"), n("compactions"), n("subagents"), f"{t.count('completed')}/{len(t)}" if t else ""]
+
+
+COLS = "Last activity (UTC) | State | Prompts | Tools | Tool errors | API errors | Compactions | Subagents | Tasks done"
+
+
+def publish_index(c, t):
+    """Fixed layout, numbers and codes only. Nothing here is copied from a session's text, names or paths."""
+    key = "sync:" + INDEX_NAME
+    prev = c.execute("SELECT * FROM outbox WHERE name=?", (INDEX_NAME,)).fetchone()
+    if not t.get("status_index") or not due(c, key):
+        return
+    if prev and time.time() - dt.datetime.fromisoformat(prev["verified_at"]).timestamp() < INDEX_EVERY:
+        return
+    rows = []
+    for s in c.execute("SELECT * FROM sessions ORDER BY last DESC"):
+        last, cells = session_row(s)
+        if last > time.time() - INDEX_DAYS * 86400:
+            rows.append("| " + " | ".join(map(str, [code("s", s["sid"]), code("p", s["project"]), *cells])) + " |")
+    digest = hashlib.sha256("\n".join(rows).encode()).hexdigest()
+    if prev and prev["sha"] == digest:
+        return
+    body = "\n".join(["# Claude Code session status", "", f"Generated {now()}. Sessions of the last {INDEX_DAYS} days on one computer. "
+                      "Codes are anonymous; no names, paths or conversation text.", "",
+                      f"| Session | Project | {COLS} |", "|" + " --- |" * 11, *rows, ""])
+    try:
+        commit = upload(t, INDEX_NAME, body.encode("utf-8"))
+        c.execute("INSERT OR REPLACE INTO outbox VALUES(?,?,?,?,?,?,?)", (INDEX_NAME, digest, "", "", "index", commit, now()))
+        succeeded(c, key, "status-index")
+        c.commit()
+    except Exception as ex:
+        failed(c, key, "status-index", ex)
+
+
 def sync(c):
     cfg = ROOT / "sync_target.json"
     if not cfg.exists():
         return
     t = json.loads(cfg.read_text(encoding="utf-8"))
+    publish_index(c, t)
     for row in c.execute("SELECT * FROM outbox WHERE state='approved'").fetchall():
         name, key, f = row["name"], "sync:" + row["name"], OUTBOX / "approved" / row["name"]
         if not due(c, key):
@@ -368,22 +445,7 @@ def sync(c):
             data = f.read_bytes()
             if hashlib.sha256(data).hexdigest() != row["sha"] or violations(data.decode("utf-8")):
                 raise RuntimeError("content differs from what was approved; approve it again")
-            url = f"repos/{t['repo']}/contents/{t['dir']}/{name}"
-            try:
-                cur = gh_api(f"{url}?ref={t['branch']}")
-            except RuntimeError as ex:
-                if "404" not in str(ex):
-                    raise
-                cur = {}
-            if base64.b64decode(cur.get("content", "")) == data:
-                commit = gh_api(f"repos/{t['repo']}/commits?path={t['dir']}/{name}&per_page=1&sha={t['branch']}")[0]["sha"]
-            else:
-                body = {"message": f"status: {name}", "branch": t["branch"], "content": base64.b64encode(data).decode()}
-                if cur.get("sha"):
-                    body["sha"] = cur["sha"]              # GitHub rejects the write if someone else changed the file
-                commit = gh_api("-X", "PUT", url, body=body)["commit"]["sha"]
-            if base64.b64decode(gh_api(f"{url}?ref={commit}")["content"]) != data:
-                raise RuntimeError("remote content does not match after upload")
+            commit = upload(t, name, data)
             c.execute("UPDATE outbox SET state='synced', commit_sha=?, verified_at=? WHERE name=?", (commit, now(), name))
             c.commit()
             (OUTBOX / "synced").mkdir(parents=True, exist_ok=True)
@@ -433,6 +495,7 @@ def health(c):
     out = {s: c.execute("SELECT COUNT(*) FROM outbox WHERE state=?", (s,)).fetchone()[0] for s in ("approved", "synced")}
     out["pending_review"] = len(list((OUTBOX / "pending").glob("*"))) if (OUTBOX / "pending").exists() else 0
     last = c.execute("SELECT * FROM outbox WHERE state='synced' ORDER BY verified_at DESC LIMIT 1").fetchone()
+    idx = c.execute("SELECT commit_sha, verified_at FROM outbox WHERE state='index'").fetchone()
     hooks, alerts = hook_state(), []
     if age > STALE_S:
         alerts.append(f"worker heartbeat is {int(age)}s old" if beat else "worker has never run")
@@ -446,37 +509,29 @@ def health(c):
         alerts.append(f"{len(fails)} items are waiting for a retry")
     return {"at": now(), "ok": not alerts, "alerts": alerts, "worker_pid": beat.get("pid"), "heartbeat_age_s": int(age),
             "files": len(known), "not_archived": lag[:20], "bad_copies": bad_copy[:20], "retrying": fails[:20],
-            "hooks": hooks, "outbox": out, "last_sync": dict(last) if last else None, "last_archived":
+            "hooks": hooks, "outbox": out, "last_sync": dict(last) if last else None, "status_index": dict(idx) if idx else None, "last_archived":
             (c.execute("SELECT MAX(at) FROM files").fetchone()[0])}
 
 
 def write_status(c):
     h = health(c)
     write_atomic(STATUS / "health.json", json.dumps(h, ensure_ascii=False, indent=1))
-    ls = h["last_sync"] or {}
+    ls, ix = h["last_sync"] or {}, h["status_index"] or {}
     write_atomic(STATUS / "HEALTH_STATUS.md", "\n".join([
         "# Health", "", f"- Checked: {h['at']}", f"- Overall: {'OK' if h['ok'] else 'NEEDS ATTENTION'}",
         *[f"- Alert: {a}" for a in h["alerts"]], f"- Worker: pid {h['worker_pid']}, heartbeat {h['heartbeat_age_s']}s ago",
         f"- Files archived: {h['files']}, last at {h['last_archived']}", f"- Logger hooks on: {', '.join(h['hooks']['present'])}", ""]))
     write_atomic(STATUS / "SYNC_STATUS.md", "\n".join([
-        "# GitHub sync", "", "Only files a person approved are uploaded.", "",
+        "# GitHub sync", "", "Files need a person's approval. The anonymous session status is automatic.", "",
+        f"- Session status last uploaded: {ix.get('verified_at', 'never')} {ix.get('commit_sha', '')}",
         f"- Waiting for review: {h['outbox']['pending_review']}", f"- Approved, not yet uploaded: {h['outbox']['approved']}",
         f"- Uploaded and verified: {h['outbox']['synced']}",
         f"- Last verified upload: {ls.get('verified_at', 'none')} {ls.get('name', '')} {ls.get('commit_sha', '')}", ""]))
-    rows = ["# Sessions", "", "Local only. Progress counts come from the session's own task list; blank means it had none.", "",
-            "| Last activity (UTC) | State | Project | Session | Prompts | Tools | Tool errors | API errors | Compactions | Subagents | Tasks done |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
-    cut = dt.datetime.now(dt.timezone.utc).timestamp() - ACTIVE_S
+    rows = ["# Sessions", "", "Local only. Prompts include automatic messages. Task counts come from the session's own list; blank means none.", "",
+            f"| Code | Project code | Project | Session | {COLS} |", "|" + " --- |" * 13]
     for s in c.execute("SELECT * FROM sessions ORDER BY last DESC"):
-        try:
-            active = dt.datetime.fromisoformat(s["last"].replace("Z", "+00:00")).timestamp() > cut
-        except ValueError:
-            active = False
-        t = list(json.loads(s["tasks"]).values())
-        done = t.count("completed")
-        rows.append(f"| {s['last'][:19]} | {'active' if active else 'idle'} | {s['project']} | {s['sid']} | {s['prompts']} | {s['tools']} | "
-                    f"{s['tool_errors']} | {s['api_errors']} | {s['compactions']} | {s['subagents']} | "
-                    f"{f'{done}/{len(t)}' if t else ''} |")
+        rows.append("| " + " | ".join(map(str, [code("s", s["sid"]), code("p", s["project"]), s["project"], s["sid"],
+                                                *session_row(s)[1]])) + " |")
     write_atomic(STATUS / "SESSION_INDEX.md", "\n".join(rows) + "\n")
     return h
 

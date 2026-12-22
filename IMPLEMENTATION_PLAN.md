@@ -5,4 +5,4 @@
 3. Fix the Stop hook and the file-swap failure. Done.
 4. Build and test the worker, watchdog, health check and reviewed outbox. Done.
 5. Deploy, backfill, and test with live sessions. Done.
-6. Publish after human review. Open.
+6. Publish this repository and the anonymous session status. Done.

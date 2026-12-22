@@ -197,6 +197,36 @@ class Outbox(Base):
         self.assertFalse((self.gh / "store.json").exists())
 
 
+class StatusIndex(Base):
+    KEY = "repos/o/r/contents/s/SESSION_STATUS.md"
+
+    def setUp(self):
+        super().setUp(); self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"; self.root.mkdir()
+        self.target(True); now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.p = line("user", ts=now, message={"content": "PRIVATE-TEXT"}, cwd="C:/demo/PRIVATE-PROJECT")
+        self.put("PRIVATE-DIR/PRIVATE-SID.jsonl", self.p)
+
+    def target(self, on): (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": on}))
+
+    def remote(self):
+        d = json.loads((self.gh / "store.json").read_text())[self.KEY]; return base64.b64decode(d["content"]).decode(), d["n"]
+
+    def test_new_project_appears_without_names_or_text(self):
+        self.run_("once"); text, n = self.remote()
+        self.assertNotIn("PRIVATE", text); self.assertEqual((text.count("| active |"), n), (1, 1))
+        self.run_("once"); self.assertEqual(self.remote()[1], 1)                    # unchanged: no extra commit
+        self.put("other/new.jsonl", self.p); self.run_("once"); text, n = self.remote()
+        self.assertEqual((text.count("| active |"), n), (2, 2)); self.assertNotIn("PRIVATE", text)
+        codes = [l.split(" | ")[0][2:] for l in text.splitlines() if "| active |" in l]
+        local = (self.root / "status/SESSION_INDEX.md").read_text(encoding="utf-8")
+        self.assertTrue(all(k in local for k in codes)); self.assertIn("PRIVATE-SID", local)
+
+    def test_off_by_default_and_retried_after_an_outage(self):
+        self.target(False); self.run_("once"); self.assertFalse((self.gh / "store.json").exists())
+        self.target(True); self.mode("offline"); self.run_("once"); self.assertFalse(self.health()["ok"])
+        self.mode("ok"); time.sleep(0.4); self.run_("once"); self.assertEqual(self.remote()[1], 1); self.assertTrue(self.health()["ok"])
+
+
 class Hook(Base):
     def hook(self, payload):
         return subprocess.run(["node", str(HOOK)], input=payload, env={**self.env, "CLAUDE_PROJECT_DIR": self.tmp.name},

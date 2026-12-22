@@ -16,6 +16,8 @@ outbox/pending -> a person approves -> outbox/approved -> worker -> GitHub -> re
 - **Retries** double from 60 s up to one hour and survive restarts. Every failure is a line in `errors.jsonl`.
 - **Uploads** use the GitHub contents API, one file per commit. GitHub rejects a write based on an old version, and the worker retries with the current one. A file counts as synced only after the remote bytes match. Approval is tied to the file's SHA-256.
 
+- **The status index** covers every project without setup. It is rebuilt from counters, uploaded at most every 10 minutes and only when something changed. `status/SESSION_INDEX.md` shows locally which code is which session.
+
 ## What each layer records
 
 | | Transcript archive | `claude-rec` |

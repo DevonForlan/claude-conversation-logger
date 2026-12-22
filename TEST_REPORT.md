@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (16 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (18 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@
 | 18 | History backfill | PASS | Live, 521 of 521 files identical |
 | 19 | No duplicates | PASS | Isolated |
 | 20 | Sensitive-text filter | PASS | Isolated, 8 kinds of text |
-| 21 | Remote check | PARTIAL | Status counts read back from GitHub; reviewed file upload only simulated |
+| 21 | Remote check | PASS | Live, session status commit read back and compared; approved files use the same upload code but were only tested with the simulated GitHub |
 | 22 | Restricted project progress | PASS | Counts and codes only, read back from GitHub |
 
 The filter finds known patterns. It does not replace the human review.

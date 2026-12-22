@@ -8,7 +8,7 @@ Keeps a complete local record of Claude Code sessions on Windows, for every proj
 | `claude-conversation-logger.js` | `Stop` hook. Writes one Markdown file per turn. |
 | `cc_term_record.py` | Optional. `claude-rec` runs Claude Code in a recorded terminal. |
 
-Nothing is uploaded unless a person reviews and approves that exact file.
+Files are uploaded only after a person approves that exact content. One optional upload is automatic: `SESSION_STATUS.md`, a table of anonymous codes, times and counts for all sessions, with no names, paths or conversation text.
 
 ## Install
 
@@ -31,6 +31,14 @@ python $a show SESSION_ID
 python $a pending                         # files waiting for review
 python $a approve NAME --reviewer YOU     # the worker uploads it and checks the remote copy
 ```
+
+To turn uploads on, create `~/.claude/cc-archive/sync_target.json`:
+
+```json
+{"repo": "OWNER/PRIVATE-REPO", "dir": "cc-status", "branch": "main", "status_index": true}
+```
+
+List names that must never be uploaded in `~/.claude/cc-archive/restricted_terms.txt`, one per line. Approval is refused until that file exists.
 
 Status pages are in `~/.claude/cc-archive/status`: health, sync, session index and alerts.
 

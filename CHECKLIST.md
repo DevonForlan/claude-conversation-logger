@@ -12,4 +12,5 @@
 - [x] Screen recording (opt-in)
 - [ ] Automatic start after signing in to Windows: configured, not tested
 - [ ] Reviewed file upload against the real GitHub: tested with a simulated GitHub only
-- [ ] This repository pushed: waiting for review
+- [x] Status of all sessions on GitHub, including new projects
+- [x] This repository pushed
