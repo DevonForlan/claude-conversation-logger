@@ -47,7 +47,7 @@ if (-not ($settings.hooks.PSObject.Properties.Name -contains "Stop")) {
 }
 
 $alreadyInstalled = $settings.hooks.Stop | Where-Object {
-    $_.hooks | Where-Object { $_.args -and (($_.args -join " ") -like "*claude-conversation-logger.js*") }
+    $_.hooks | Where-Object { "$($_.command) $($_.args -join ' ')" -like "*claude-conversation-logger.js*" }
 }
 
 if ($alreadyInstalled) {
@@ -59,5 +59,5 @@ if ($alreadyInstalled) {
 }
 
 Write-Output ""
-Write-Output "Install complete. From now on, every project you use Claude Code in will get a Markdown log under <project>/.claude/conversation-logs/."
-Write-Output "Consider adding '.claude/conversation-logs/' to each project's .gitignore so logs don't get committed."
+Write-Output "Install complete. From now on, every project you use Claude Code in will get a Markdown log under ~/.claude/cc-archive/turns/."
+Write-Output "Run deploy.ps1 to add the background archive worker."

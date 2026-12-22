@@ -1,0 +1,214 @@
+"""Isolated tests: temporary folders and a fake `gh`. Nothing here touches real sessions or the network."""
+import base64, hashlib, json, os, subprocess, sys, tempfile, threading, time, unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+SCRIPT = HERE / "cc_archive.py"
+HOOK = HERE / "claude-conversation-logger.js"
+
+FAKE_GH = r'''
+import base64, json, os, sys, hashlib
+d = os.environ["FAKE_GH_DIR"]; mode = open(d + "/mode").read()
+if mode == "offline": sys.stderr.write("dial tcp: no such host"); sys.exit(1)
+a = sys.argv[1:]; store = d + "/store.json"
+s = json.load(open(store)) if os.path.exists(store) else {}
+if "PUT" in a:
+    if mode == "reject": sys.stderr.write("HTTP 409: conflict"); sys.exit(1)
+    b = json.load(sys.stdin); path = a[-3]
+    if s.get(path) and b.get("sha") != s[path]["sha"]: sys.stderr.write("HTTP 409: sha mismatch"); sys.exit(1)
+    s[path] = {"sha": hashlib.sha1(b["content"].encode()).hexdigest(), "content": b["content"], "n": s.get(path, {}).get("n", 0) + 1}
+    json.dump(s, open(store, "w")); print(json.dumps({"commit": {"sha": "c0ffee"}}))
+elif "/commits?" in a[-1]: print(json.dumps([{"sha": "c0ffee"}]))
+else:
+    path = a[-1].split("?")[0]
+    if path not in s: sys.stderr.write("HTTP 404: Not Found"); sys.exit(1)
+    c = s[path]["content"]
+    if mode == "corrupt": c = base64.b64encode(b"other").decode()
+    print(json.dumps({"sha": s[path]["sha"], "content": c}))
+'''
+
+
+def line(kind, **kw):
+    return json.dumps({"type": kind, "timestamp": kw.pop("ts", "2026-01-01T00:00:00Z"), **kw}, ensure_ascii=False) + "\n"
+
+
+def prompt(t):
+    return line("user", message={"role": "user", "content": t}, cwd="C:/demo/project-a")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        t = Path(self.tmp.name)
+        self.root, self.src, self.gh = t / "archive", t / "projects", t / "gh"
+        self.src.mkdir(); self.gh.mkdir()
+        (self.gh / "gh.py").write_text(FAKE_GH); self.mode("ok")
+        (t / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "x cc_global_log.py"}]}]}}))
+        self.env = {**os.environ, "CC_ARCHIVE_ROOT": str(self.root), "CC_ARCHIVE_SRC": str(self.src), "PYTHONUTF8": "1",
+                    "CC_ARCHIVE_SETTINGS": str(t / "settings.json"), "CC_ARCHIVE_INTERVAL": "0.2",
+                    "CC_ARCHIVE_GH": str(self.gh / "gh.py"), "FAKE_GH_DIR": str(self.gh)}
+        self.procs = []
+
+    def tearDown(self):
+        for p in self.procs:
+            p.kill(); p.wait()
+        self.tmp.cleanup()
+
+    def mode(self, m): (self.gh / "mode").write_text(m)
+
+    def run_(self, *a, ok=True):
+        r = subprocess.run([sys.executable, str(SCRIPT), *a], env=self.env, capture_output=True, text=True, encoding="utf-8")
+        if ok: self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return r
+
+    def start(self):
+        p = subprocess.Popen([sys.executable, str(SCRIPT), "worker"], env=self.env); self.procs.append(p); return p
+
+    def put(self, rel, text, mode="a"):
+        p = self.src / rel; p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, mode, encoding="utf-8", newline="\n") as f: f.write(text)
+        return p
+
+    def raw(self, rel): return (self.root / "raw" / rel).read_bytes()
+
+    def wait(self, cond, s=15):
+        end = time.time() + s
+        while time.time() < end:
+            try:
+                if cond(): return
+            except (OSError, ValueError): pass
+            time.sleep(0.1)
+        self.fail("condition not met in time")
+
+    def health(self): return json.loads(self.run_("health", ok=False).stdout)
+
+    def errors(self): return [json.loads(l) for l in (self.root / "errors.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    def outbox(self, name, text, approve=True):
+        (self.root / "restricted_terms.txt").parent.mkdir(parents=True, exist_ok=True)
+        (self.root / "restricted_terms.txt").write_text("ClientCorp\n")
+        (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main"}))
+        p = self.root / "outbox" / "pending" / name; p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        return self.run_("approve", name, "--reviewer", "tester", ok=False) if approve else None
+
+
+class Archive(Base):
+    def test_long_prompt_and_output_are_complete(self):
+        long, out = "長文" * 60000, "o" * 500000
+        self.put("p/s.jsonl", prompt(long) + line("user", message={"content": [{"type": "tool_result", "tool_use_id": "t", "is_error": True,
+                 "content": "x"}]}, toolUseResult={"stdout": out, "stderr": "boom-stderr", "exitCode": 3}))
+        self.run_("once")
+        md = (self.root / "md/p/s.md").read_text(encoding="utf-8")
+        self.assertIn(long, md); self.assertIn(out, md); self.assertIn("boom-stderr", md); self.assertIn('"exitCode": 3', md)
+        self.assertEqual(self.raw("p/s.jsonl"), (self.src / "p/s.jsonl").read_bytes())
+
+    def test_incremental_partial_line_and_no_duplicates(self):
+        self.put("p/s.jsonl", prompt("one")); self.run_("once")
+        half = prompt("two"); self.put("p/s.jsonl", half[:20]); self.run_("once")
+        self.put("p/s.jsonl", half[20:]); self.run_("once"); self.run_("once")
+        self.assertEqual(self.raw("p/s.jsonl"), (self.src / "p/s.jsonl").read_bytes())
+        self.assertEqual((self.root / "md/p/s.md").read_text(encoding="utf-8").count("### User"), 2)
+
+    def test_rewritten_transcript_keeps_old_copy(self):
+        self.put("p/s.jsonl", prompt("old") * 3); self.run_("once"); old = self.raw("p/s.jsonl")
+        self.put("p/s.jsonl", prompt("new"), "w"); self.run_("once")
+        self.assertEqual(self.raw("p/s.jsonl"), old); self.assertIn(b"new", self.raw("p/s.gen2.jsonl"))
+
+    def test_source_deleted_archive_stays(self):
+        p = self.put("p/s.jsonl", prompt("keep")); self.run_("once"); p.unlink(); self.run_("once")
+        self.assertIn(b"keep", self.raw("p/s.jsonl"))
+
+    def test_subagents_and_tool_files(self):
+        self.put("p/s/subagents/agent-1.jsonl", prompt("sub")); self.put("p/s/tool-results/b.txt", "big output")
+        self.run_("once")
+        self.assertIn(b"sub", self.raw("p/s/subagents/agent-1.jsonl")); self.assertEqual(self.raw("p/s/tool-results/b.txt"), b"big output")
+
+    def test_hidden_reasoning_is_not_rendered(self):
+        self.put("p/s.jsonl", line("assistant", message={"content": [{"type": "thinking", "thinking": "HIDDEN"}, {"type": "text", "text": "shown"}]}))
+        self.run_("once"); md = (self.root / "md/p/s.md").read_text(encoding="utf-8")
+        self.assertNotIn("HIDDEN", md); self.assertIn("shown", md)
+
+    def test_many_sessions_and_projects_while_worker_runs(self):
+        self.start()
+        def w(i):
+            for n in range(40): self.put(f"p{i % 3}/s{i}.jsonl", prompt(f"{i}-{n}")); time.sleep(0.01)
+        ts = [threading.Thread(target=w, args=(i,)) for i in range(9)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.wait(lambda: all(self.raw(f"p{i % 3}/s{i}.jsonl") == (self.src / f"p{i % 3}/s{i}.jsonl").read_bytes() for i in range(9)))
+        idx = lambda: (self.root / "status/SESSION_INDEX.md").read_text(encoding="utf-8")
+        self.wait(lambda: idx().count("| 40 |") == 9)
+
+    def test_killed_worker_is_restarted_and_catches_up(self):
+        p = self.start(); self.put("p/s.jsonl", prompt("a")); self.wait(lambda: self.raw("p/s.jsonl"))
+        self.start().wait(10)                                        # a second worker leaves at once
+        self.assertIsNone(p.poll())
+        p.kill(); p.wait(); self.put("p/s.jsonl", prompt("b"))
+        b = json.loads((self.root / "heartbeat.json").read_text()); b["t"] -= 9999
+        (self.root / "heartbeat.json").write_text(json.dumps(b))
+        self.assertTrue(json.loads(self.run_("watchdog").stdout)["restarted"])
+        self.wait(lambda: b'"b"' in self.raw("p/s.jsonl"))
+        pid = json.loads((self.root / "heartbeat.json").read_text())["pid"]
+        self.assertNotEqual(pid, p.pid); subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        self.assertIn("worker_restarted", [e["recovery_status"] for e in self.errors()])
+
+    def test_crash_between_write_and_checkpoint(self):
+        self.put("p/s.jsonl", prompt("a")); self.run_("once")
+        with open(self.root / "raw/p/s.jsonl", "ab") as f: f.write(b"half written garb")
+        self.put("p/s.jsonl", prompt("b")); self.run_("once")
+        self.assertEqual(self.raw("p/s.jsonl"), (self.src / "p/s.jsonl").read_bytes())
+
+    def test_failure_is_logged_then_recovers(self):
+        self.put("p/s.jsonl", prompt("a")); (self.root / "raw").mkdir(parents=True); (self.root / "raw/p").write_text("in the way")
+        self.run_("once"); e = self.errors()[-1]
+        self.assertEqual((e["component"], e["recovery_status"], e["retry_count"]), ("archive", "will_retry", 1))
+        self.assertFalse(self.health()["ok"])
+        (self.root / "raw/p").unlink(); time.sleep(0.4); self.run_("once")
+        self.assertEqual(self.errors()[-1]["recovery_status"], "recovered"); self.assertTrue(self.health()["ok"])
+
+    def test_missing_hooks_raise_an_alert(self):
+        self.run_("once"); Path(self.env["CC_ARCHIVE_SETTINGS"]).write_text("{}")
+        self.assertTrue(any("hooks" in a for a in self.health()["alerts"]))
+
+
+class Outbox(Base):
+    def store(self): return json.loads((self.gh / "store.json").read_text())
+
+    def test_only_approved_files_leave_and_are_verified(self):
+        self.outbox("a.md", "phase 1 done"); self.outbox("b.md", "not reviewed", approve=False); self.run_("once"); self.run_("once")
+        self.assertEqual(list(self.store()), ["repos/o/r/contents/s/a.md"]); self.assertEqual(self.store()["repos/o/r/contents/s/a.md"]["n"], 1)
+        h = self.health()["outbox"]; self.assertEqual((h["synced"], h["pending_review"]), (1, 1))
+
+    def test_offline_rejected_and_corrupt_uploads_are_retried(self):
+        self.outbox("a.md", "text")
+        for m in ("offline", "reject", "corrupt"):
+            self.mode(m); self.run_("once"); self.assertEqual(self.health()["outbox"]["synced"], 0, m); time.sleep(1)
+        self.mode("ok"); time.sleep(0.5); self.run_("once")
+        self.assertEqual(self.health()["outbox"]["synced"], 1); self.assertEqual(self.errors()[-1]["recovery_status"], "recovered")
+
+    def test_filter_blocks_sensitive_text(self):
+        for bad in ("password = hunter2222", "ghp_" + "a" * 36, "see clientcorp report", "host 10.1.2.3", "C:\\Users\\someone\\x",
+                    "me@example.com", "-----BEGIN RSA PRIVATE KEY", "Cookie: abcdefgh"):
+            r = self.outbox("x.md", bad); self.assertNotEqual(r.returncode, 0, bad)
+        self.assertFalse((self.root / "outbox/approved/x.md").exists())
+
+    def test_change_after_approval_is_not_uploaded(self):
+        self.outbox("a.md", "text"); (self.root / "outbox/approved/a.md").write_text("changed"); self.run_("once")
+        self.assertFalse((self.gh / "store.json").exists())
+
+
+class Hook(Base):
+    def hook(self, payload):
+        return subprocess.run(["node", str(HOOK)], input=payload, env={**self.env, "CLAUDE_PROJECT_DIR": self.tmp.name},
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def test_full_output_and_visible_failure(self):
+        big = "x" * 50000
+        p = self.put("p/s.jsonl", prompt("hi") + line("user", message={"content": [{"type": "tool_result", "content": big}]}))
+        self.assertEqual(self.hook(json.dumps({"session_id": "s", "transcript_path": str(p)})).returncode, 0)
+        self.assertIn(big, next((self.root / "turns").rglob("*.md")).read_text(encoding="utf-8"))
+        self.assertEqual(self.hook("not json").returncode, 0); self.assertEqual(self.errors()[-1]["component"], "stop-hook")
+
+
+if __name__ == "__main__":
+    unittest.main()

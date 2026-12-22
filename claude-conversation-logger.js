@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 // Global Stop hook: this file is shared across every project, so it must
@@ -10,6 +11,31 @@ const path = require('path');
 // no project context to log against — do nothing and exit clean. Never
 // fall back to writing under this file's own directory (~/.claude).
 const PROJECT_ROOT = process.env.CLAUDE_PROJECT_DIR;
+
+// Logs hold complete tool output, so they are kept out of the project folder:
+// that folder may be inside OneDrive or a git repository.
+const ROOT = process.env.CC_ARCHIVE_ROOT || path.join(os.homedir(), '.claude', 'cc-archive');
+const ERROR_LOG = path.join(ROOT, 'errors.jsonl');
+let currentSession = '';
+
+// A failure must not disturb the session, but it must leave a trace.
+function logError(err) {
+  try {
+    fs.mkdirSync(ROOT, { recursive: true });
+    fs.appendFileSync(ERROR_LOG, JSON.stringify({
+      timestamp: new Date().toISOString(), component: 'stop-hook', session_id: currentSession,
+      error_type: (err && err.name) || 'Error', error_message: String((err && err.message) || err).slice(0, 500),
+      retry_count: 0, recovery_status: 'next_stop_retries_from_checkpoint',
+    }) + '\n');
+  } catch (e) { process.stderr.write('conversation logger: ' + e.message + '\n'); }
+}
+
+// Write to a temporary file first so a killed process never leaves half a file.
+function writeAtomic(file, text) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
 
 const REAL_MESSAGE_TYPES = new Set(['user', 'assistant']);
 
@@ -37,24 +63,23 @@ function readStdin() {
   });
 }
 
-function truncate(text, max) {
-  const s = String(text).replace(/\s+/g, ' ').trim();
-  return s.length > max ? s.slice(0, max) + '…' : s;
+function toolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map((b) => {
+      if (b && typeof b.text === 'string') return b.text;
+      if (b && b.type === 'tool_reference' && b.tool_name) return `[tool_reference:${b.tool_name}]`;
+      return b && b.type ? `[${b.type}]` : '';
+    }).join('\n');
+  }
+  return content === undefined ? '' : JSON.stringify(content);
 }
 
-function summarizeToolResultContent(content) {
-  if (typeof content === 'string') return truncate(content, 200);
-  if (Array.isArray(content)) {
-    const texts = content
-      .map((b) => {
-        if (b && typeof b.text === 'string') return b.text;
-        if (b && b.type === 'tool_reference' && b.tool_name) return `[tool_reference:${b.tool_name}]`;
-        return null;
-      })
-      .filter(Boolean);
-    if (texts.length) return truncate(texts.join(' '), 200);
-  }
-  try { return truncate(JSON.stringify(content), 200); } catch (e) { return '(unserializable tool result)'; }
+// Use a fence longer than any run of backticks inside the text.
+function fenced(text) {
+  const longest = (String(text).match(/`+/g) || []).reduce((n, m) => Math.max(n, m.length), 2);
+  const f = '`'.repeat(longest + 1);
+  return `${f}\n${text}\n${f}`;
 }
 
 // Walk the new transcript entries for one turn and split them into plain
@@ -82,11 +107,11 @@ function extractTurn(entries) {
       if (entry.type === 'user' && b.type === 'text' && b.text) {
         userTexts.push(b.text);
       } else if (entry.type === 'user' && b.type === 'tool_result') {
-        toolActions.push(`↳ result: ${summarizeToolResultContent(b.content)}`);
+        toolActions.push(`Result${b.is_error ? ' (error)' : ''}:\n${fenced(toolResultText(b.content))}`);
       } else if (entry.type === 'assistant' && b.type === 'text' && b.text) {
         assistantTexts.push(b.text);
       } else if (entry.type === 'assistant' && b.type === 'tool_use') {
-        toolActions.push(`${b.name}(${truncate(JSON.stringify(b.input || {}), 160)})`);
+        toolActions.push(`${b.name}:\n${fenced(JSON.stringify(b.input || {}, null, 1))}`);
       }
       // 'thinking' blocks: intentionally skipped, never logged.
     }
@@ -114,7 +139,7 @@ function renderTurnMarkdown(turnNumber, timestamp, turn) {
   if (turn.toolActions.length) {
     lines.push('**Tool actions:**');
     lines.push('');
-    for (const t of turn.toolActions) lines.push(`- ${t}`);
+    for (const t of turn.toolActions) lines.push(t, '');
     lines.push('');
   }
   lines.push('---');
@@ -126,20 +151,23 @@ async function main() {
   // Hard requirement: no project context, no logging, no fallback location.
   if (!PROJECT_ROOT) return;
 
-  const LOG_DIR = path.join(PROJECT_ROOT, '.claude', 'conversation-logs');
-  const STATE_DIR = path.join(LOG_DIR, '.state');
-
   const raw = await readStdin();
 
   let input = {};
-  try { input = JSON.parse(raw); } catch (e) { return; }
+  input = JSON.parse(raw);
 
   const transcriptPath = input.transcript_path || input.transcriptPath;
   const sessionId = input.session_id || input.sessionId || 'unknown-session';
-  if (!transcriptPath || !fs.existsSync(transcriptPath)) return;
+  currentSession = sessionId;
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) throw new Error('transcript not found');
+
+  const project = path.basename(path.dirname(transcriptPath));
+  const LOG_DIR = path.join(ROOT, 'turns', project);
+  const STATE_DIR = path.join(LOG_DIR, '.state');
 
   const content = fs.readFileSync(transcriptPath, 'utf8');
-  const rawLines = content.split('\n').filter((l) => l.length > 0);
+  // Ignore an unfinished last line; the next Stop picks it up.
+  const rawLines = content.slice(0, content.lastIndexOf('\n') + 1).split('\n').filter((l) => l.length > 0);
 
   fs.mkdirSync(STATE_DIR, { recursive: true });
   const stateFile = path.join(STATE_DIR, sessionId + '.json');
@@ -165,7 +193,7 @@ async function main() {
   // Stop that fires mid-flight). Still worth recording the tool actions, but
   // skip entirely if there's truly nothing to show.
   if (!turn.userTexts.length && !turn.assistantTexts.length && !turn.toolActions.length) {
-    fs.writeFileSync(stateFile, JSON.stringify(state));
+    writeAtomic(stateFile, JSON.stringify(state));
     return;
   }
 
@@ -185,11 +213,13 @@ async function main() {
     '',
     '',
   ].join('\n');
-  fs.writeFileSync(logFilePath, header + renderTurnMarkdown(state.turn, timestamp, turn));
-  fs.writeFileSync(stateFile, JSON.stringify(state));
+  // The checkpoint moves only after the log file is safely on disk.
+  writeAtomic(logFilePath, header + renderTurnMarkdown(state.turn, timestamp, turn));
+  writeAtomic(stateFile, JSON.stringify(state));
 }
 
-main().catch(() => {
-  // A logging hook must never break the session.
+main().catch((err) => {
+  // A logging hook must never break the session, so the exit code stays 0.
+  logError(err);
   process.exit(0);
 });
