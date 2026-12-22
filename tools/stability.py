@@ -64,6 +64,7 @@ def remote(t):
 
 def main():
     minutes, out = float(sys.argv[1]), Path(sys.argv[2])
+    k.SetThreadExecutionState(wintypes.DWORD(0x80000001))      # keep the computer awake; ends with this process
     target, end, prev = json.loads((a.ROOT / "sync_target.json").read_text(encoding="utf-8")), time.time() + minutes * 60, {}
     with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
