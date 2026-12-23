@@ -22,4 +22,4 @@ Records are readable on GitHub while Claude Code is still working: in a 63-minut
 - Screen recordings and hidden model reasoning are never uploaded.
 - Masking finds known patterns only.
 - Phase, blockers and next actions come from the task list of the session. Without a task list they are empty.
-- Not tested: signing in to Windows. Partly tested: recording inside VS Code.
+- Not tested: signing in to Windows; a session typed in VS Code inside the approved test project. Recording inside VS Code works.

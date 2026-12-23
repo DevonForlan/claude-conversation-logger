@@ -2,7 +2,7 @@
 
 2026-12-23. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), PARTIAL (tested in part, the rest is named), NOT_TESTED or BLOCKED.
 
-52 requirements: 47 VERIFIED, 2 PARTIAL, 0 NOT_TESTED, 3 BLOCKED.
+52 requirements: 48 VERIFIED, 1 PARTIAL, 0 NOT_TESTED, 3 BLOCKED.
 
 ## 1. Root cause and compatibility
 
@@ -35,7 +35,7 @@
 | R15 | Large output, stderr, screen updates, Chinese input | IMPLEMENTED | VERIFIED | TEST_REPORT 24c | - | - |
 | R16 | Long command, background task and subagent on screen | IMPLEMENTED | VERIFIED | TEST_REPORT 24d | - | - |
 | R17 | Window closed or process killed | IMPLEMENTED | VERIFIED | TEST_REPORT 24b, 24d | - | - |
-| R18 | VS Code terminal | IMPLEMENTED | PARTIAL | TEST_REPORT 24e: same start command, reproduced outside VS Code | Open a new VS Code terminal and start claude once | - |
+| R18 | VS Code terminal | IMPLEMENTED | VERIFIED | TEST_REPORT 24e: real VS Code terminal, recorder started by itself | - | - |
 | R19 | Every line of long tool output on screen | NOT_IMPLEMENTED | BLOCKED | - | - | Claude Code folds long output on screen; the transcript archive has the full text |
 | R20 | Recording a window that is already open | NOT_IMPLEMENTED | BLOCKED | - | - | Not supported by Windows or Claude Code; the transcript is still archived |
 

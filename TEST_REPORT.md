@@ -31,7 +31,7 @@
 | 24b | Windows Terminal, window closed abruptly | PASS | Live; recorded up to the close, text version made by the worker |
 | 24c | Heavy output, stderr, screen updates, Chinese input | PASS | Synthetic program: 60,000 of 60,000 lines |
 | 24d | 20 s command, stderr, background task, subagent; killed during a command | PASS | Live |
-| 24e | VS Code terminal | PARTIAL | Its exact start command, environment and profile were reproduced in a hidden terminal and recorded; not opened inside VS Code |
+| 24e | VS Code terminal | PASS | Live, session c403df, started by the owner in VS Code on 2026-12-23 at 17:00. The recorder started by itself (process chain: Code.exe, PowerShell, recorder, claude) and recorded prompt, command output and reply. The archived transcript is byte for byte identical |
 | 25 | Automatic sync of complete records | PASS | Real GitHub, synthetic project: [conversation](https://github.com/DevonForlan/claude-conversation-logs/commit/f05daf50970edb30c14d08a409e9615cd89bd68e), [12,000 lines of output](https://github.com/DevonForlan/claude-conversation-logs/commit/d751e8a921d956284ad6221d7ce581860efeb782), [subagent](https://github.com/DevonForlan/claude-conversation-logs/commit/fdfbd856b7efc3025d4fb926810dacccfc9103c5), [background task](https://github.com/DevonForlan/claude-conversation-logs/commit/e28435a540de9ca741c749b4825eb716df6220e6), [tasks](https://github.com/DevonForlan/claude-conversation-logs/commit/0a2c932ae471e6446d1ab206afd2721cab76ff64) |
 | 26a | Network down, then back | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/b01a3016b8189c0c778c09bf9d698e31c3c9e0ee) |
 | 26b | Login fails, then works | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/2c4a162ac939ac8be53f570e6e866e4d2aaf5e20) |
@@ -54,6 +54,9 @@
 | 36b | Final version: GitHub unreachable for 30 s (simulated) | PASS | Same events, 0 lost, median 38 s, 95% within 68 s, longest 74 s including the outage |
 | 36c | Final version: installed worker killed, restarted by the scheduled watchdog | PASS | New worker reported 30 s after the kill, which was 24 s before the next watchdog run. In the worst case it takes 5 minutes. Health OK afterwards |
 | 37 | Tests leave no worker behind | PASS | Failed first: with the Python of a virtual environment one test worker kept running (temporary data only). Fixed in the test; 6 repeats with two Pythons and the full suite left none |
+| 38 | Session c403df has no full record on GitHub | PASS | As designed: its project is not approved for upload. Local capture was complete. Replayed locally as if it had run in the test project, with uploads switched off: the filter releases it, so the missing approval is the only cause |
+| 39 | Automatic sync in the approved test project, nothing pushed by hand | PASS | 2026-12-23 17:06, [session 8408e5](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/8408e5/session-0001.md): 33 measurements of 18 events, 0 lost, median 30 s, longest 41 s. The first lines were readable about 30 s before the running command ended |
+| 40 | A session typed in VS Code syncs automatically | NOT TESTED | Needs the owner: repeat 24e in the folder of the test project. A rehearsal stopped at the question whether to trust the folder, which only the owner should answer |
 
 Tests 31, 36a and 36b used real sessions and real GitHub, measured by `tools/latency.py`. Direct links to every record, with event, disk, commit and read-back time: [live-sync-test-records.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/live-sync-test-records.md).
 

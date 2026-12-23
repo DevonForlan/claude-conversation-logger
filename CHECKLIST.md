@@ -17,13 +17,15 @@ Done and tested:
 - [x] 60-minute stability run
 - [x] Readable on GitHub within 60 s while Claude Code is still working
 - [x] ChatGPT read a [test record](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/be2740/output-b8w74je8i-0001.md) on GitHub and quoted three lines of it
+- [x] Screen recording inside VS Code starts by itself (session c403df)
+- [x] Automatic sync measured again in the [test project](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/8408e5/session-0001.md)
 - [x] Killed worker and outage repeated with the final version
 - [x] Real usage limits, API errors and compactions are archived completely
 
 Open:
 
 - [ ] Automatic start after signing in to Windows: configured, needs one sign-out
-- [ ] Screen recording inside VS Code: works with its start command, not tried in VS Code itself
+- [ ] VS Code session in the approved test project syncs automatically: needs the owner
 - [ ] Automatic sync of real projects: needs authorization under company policy
 - [x] Restricted diagnostics task: anonymised progress page on GitHub
 
