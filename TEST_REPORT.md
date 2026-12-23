@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22 and 23, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (29 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22 and 23, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (32 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |
@@ -39,8 +39,16 @@
 | 26d | 6 sessions in 3 projects, worker killed after 2 of 12 uploads | PASS | Real GitHub, including 2 real write conflicts (HTTP 409) that were retried: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/dda4e54c2d2b1f3ce96f3acce8fd1c7d00eb3647) |
 | 27 | 60 minutes without a break | NOT PASSED YET | Two runs, 41 and 46 minutes, then the computer went to sleep (idle; lid closed). Nothing failed to upload. At most 2 files were behind, while a deliberately killed worker was down for 4 minutes; 0 missing at the end. All 4,600 lines of the 5 sessions in run 2 were found in a fresh clone. CPU 1.6 % on average, memory 10-37 MB. A third run was stopped after one minute because the computer was low on memory; it has to be repeated. Data: [STABILITY.csv](STABILITY.csv) |
 | 28 | Idle and sleep | PASS | Live: sessions after 15 and 25 idle minutes were synced; after 35 minutes asleep the next [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/f2661961a769) came 6 s after waking |
-| 29 | Progress page: dependencies, blocked and next tasks, failed calls | PASS | Isolated and live, @DEP@ |
+| 29 | Progress page: dependencies, blocked and next tasks, failed calls | PASS | Isolated and live, [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/e3776d58d5577bb31844882b1d964f5118da505d) |
 | 30 | Update while a worker restarted by the watchdog is running | PASS | Failed first: the old version kept running. Fixed in `deploy.ps1`, which now waits for the new worker |
+| 31a | Readable on GitHub during an unfinished turn; three writers at once | PASS | 67 events, median 29 s, 95% within 46 s, longest 52 s, 0 lost |
+| 31b | Worker killed for 15 s | PASS | 67 events, longest 47 s, 0 lost |
+| 31c | GitHub unreachable for 30 s (simulated) | PASS | 0 lost, longest 77 s including the outage. First try took 119 s; retries were made faster |
+| 31d | Three rounds in one session, 9,000 lines, two more sessions | PASS | Longest 52 s; all 9,000 lines found in a fresh clone |
+| 31e | 60 minutes of continuous events with the installed version | @SOAK@ |
+| 32 | Running command and background task shown as running | PASS | Failed first: a background task was shown as "no call running". Fixed and repeated |
+
+Tests 31 used real sessions and real GitHub, measured by `tools/latency.py`. Direct links to every record, with event, disk, commit and read-back time: [live-sync-test-records.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/live-sync-test-records.md).
 
 In test 26 every record was on GitHub exactly once afterwards and every file was identical. The first live run found three faults that the simulation had missed; they are in the changelog.
 

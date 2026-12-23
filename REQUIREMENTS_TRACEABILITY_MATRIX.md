@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R03 | Prompts, replies, tool calls and parameters, stdout, stderr, exit codes, times | IMPLEMENTED | VERIFIED | TEST_REPORT 01-06 | - | - |
 | R04 | No fixed-length truncation | IMPLEMENTED | VERIFIED | TEST_REPORT 02, 04 | - | - |
-| R05 | Background tasks, including raw output Claude never read | IMPLEMENTED | VERIFIED | TEST_REPORT 07; test_background_output_is_archived_while_it_grows | Output deleted within 60 s of being written can be missed | - |
+| R05 | Background tasks, including raw output Claude never read | IMPLEMENTED | VERIFIED | TEST_REPORT 07; test_background_output_is_archived_while_it_grows | Output deleted within 15 s of being written can be missed; the result is still in the transcript | - |
 | R06 | Subagents | IMPLEMENTED | VERIFIED | TEST_REPORT 08 | - | - |
 | R07 | Task list and task state | IMPLEMENTED | VERIFIED | TEST_REPORT 25 | - | - |
 | R08 | Compaction, API errors and usage limits | IMPLEMENTED | NOT_TESTED | Counted from the transcript; a real usage limit was not provoked | Watch for the first real case | - |
@@ -93,6 +93,10 @@
 | R43 | Requested documents | IMPLEMENTED | VERIFIED | This repository | - | - |
 | R44 | Restricted diagnostics task: local record and anonymous status | IMPLEMENTED | VERIFIED | TEST_REPORT 22 | - | - |
 | R45 | Restricted diagnostics task: anonymised progress document on GitHub | IMPLEMENTED | VERIFIED | cc-status/progress in the private repository, requested by the owner | - | - |
+| R49 | Records are readable on GitHub within 60 s while Claude Code is still working | IMPLEMENTED | VERIFIED | TEST_REPORT 31 | - | - |
+| R50 | Delay measured per event: median, 95%, longest, lost | IMPLEMENTED | VERIFIED | TEST_REPORT 31, tools/latency.py | - | - |
+| R51 | Unfinished commands and background tasks shown as running, with last output time | IMPLEMENTED | VERIFIED | TEST_REPORT 32 | - | - |
+| R52 | Status page says why a session has no full record | IMPLEMENTED | VERIFIED | test_index_says_why_there_is_no_detail | - | - |
 | R46 | Remote conflict: two writers at once | IMPLEMENTED | VERIFIED | TEST_REPORT 26d: 2 real HTTP 409 answers, both recovered | - | - |
 | R47 | Health is measured continuously | IMPLEMENTED | VERIFIED | status/metrics.csv, one line per cycle | - | - |
 | R48 | An update replaces every running worker | IMPLEMENTED | VERIFIED | TEST_REPORT 30 | - | - |

@@ -52,7 +52,7 @@ List projects in `~/.claude/cc-archive/sync_projects.json`. Projects that are no
 | Mode | What happens |
 | --- | --- |
 | `review` | Records are prepared locally. `review NAME` lists them, `approve-project NAME --reviewer YOU` uploads them as they are now. Later changes need a new approval. |
-| `auto` | New records are uploaded without asking, at most every 5 minutes per file. Needs all three authorization fields; after `valid_until` it falls back to `review`. |
+| `auto` | New records are uploaded without asking, within about a minute, also while Claude Code is still working. Needs all three authorization fields; after `valid_until` it falls back to `review`. |
 
 Each session gets a `progress.md` page and its full text. Passwords, tokens, keys and personal data are masked. A session is held back completely if it contains a restricted name or worked outside the project folder. The masks find known patterns only, so read a project's records once before switching it to `auto`.
 

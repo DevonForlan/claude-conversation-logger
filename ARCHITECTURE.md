@@ -1,7 +1,7 @@
 # Architecture
 
 ```
-Claude Code -> ~/.claude/projects/*.jsonl -> worker (60 s) -> raw/ + md/ + status/
+Claude Code -> ~/.claude/projects/*.jsonl -> worker (15 s) -> raw/ + md/ + status/
                                                  ^
                       watchdog task (5 min) -----+  restarts it if it is gone
 
@@ -14,12 +14,14 @@ outbox/pending -> a person approves -> outbox/approved -> worker -> GitHub -> re
 - **It outlives the source.** Claude Code deletes transcripts after 30 days by default; the archive does not.
 - **Checkpoints** are in SQLite. Data is written at the checkpoint position, so a crash cannot duplicate or lose lines. A rewritten transcript starts a new `.gen2` file.
 - **One worker** at a time, held by an operating-system lock that Windows releases if the process dies.
-- **Retries** double from 60 s up to one hour and survive restarts. Every failure is a line in `errors.jsonl`.
-- **Uploads** use the GitHub contents API, one file per commit. GitHub rejects a write based on an old version, and the worker retries with the current one. A file counts as synced only after the remote bytes match. Approval is tied to the file's SHA-256.
+- **Retries** survive restarts. Session records are retried every 30 s, so that an outage adds little delay; if GitHub asks to slow down, the wait doubles up to 15 minutes. Other uploads wait up to one hour. The 1st, 2nd, 4th, 8th ... failure is a line in `errors.jsonl`.
+- **Session records** go up together, one commit for everything that changed, at most every 30 s and also in the middle of a turn. If someone else pushed in between, the commit is built again on top of theirs. A file counts as synced only after the branch was read back and the content hash matches.
+- **Delay is measured, not assumed.** For every transcript entry the worker stores its time stamp, commit time and read-back time. `health` and `metrics.csv` show median, 95% and longest delay of the last hour. `tools/latency.py` measures the same from outside.
+- **LIVE.md** is the entry page of a project: every session, whether a call or background task is still running and since when, and a direct link to every file. The last line of an output file that is still being written is left out until it is complete, because half a secret would not be recognised. Approval is tied to the file's SHA-256.
 
-- **Session records** are split at 600 KB, because GitHub cannot return files over 1 MB. Finished parts never change, so only the last part and `progress.md` are uploaded again. Restricted names are searched before masking, so a mask cannot hide one.
+- **Long records** are split at 200 KB. Finished parts never change, so only the last part and `progress.md` are uploaded again. Restricted names are searched before masking, so a mask cannot hide one.
 - **Measurements**: every cycle adds one line to `status/metrics.csv`. A gap means the computer or the worker was not running.
-- **The status index** covers every project without setup. It is rebuilt from counters, uploaded at most every 10 minutes and only when something changed. `status/SESSION_INDEX.md` shows locally which code is which session.
+- **The status index** covers every project without setup. It is rebuilt from counters, uploaded at most every 2 minutes and only when something changed. It also says why a session has no full record on GitHub. `status/SESSION_INDEX.md` shows locally which code is which session.
 
 ## What each layer records
 

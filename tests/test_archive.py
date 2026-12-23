@@ -9,19 +9,36 @@ HOOK = HERE / "claude-conversation-logger.js"
 FAKE_GH = r'''
 import base64, json, os, sys, hashlib
 d = os.environ["FAKE_GH_DIR"]; mode = open(d + "/mode").read()
-if mode == "offline": sys.stderr.write("dial tcp: no such host"); sys.exit(1)
-a = sys.argv[1:]; store = d + "/store.json"
-s = json.load(open(store)) if os.path.exists(store) else {}
+def die(m): sys.stderr.write(m); sys.exit(1)
+if mode == "offline": die("dial tcp: no such host")
+a = sys.argv[1:]; store = d + "/store.json"; pend = d + "/pending.json"
+load = lambda f, x: json.load(open(f)) if os.path.exists(f) else x
+s = load(store, {}); blob = lambda b: hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest()
+def save(path, raw): s[path] = {"sha": blob(raw), "content": base64.b64encode(raw).decode(), "n": s.get(path, {}).get("n", 0) + 1}
 if "PUT" in a:
-    if mode == "reject": sys.stderr.write("HTTP 409: conflict"); sys.exit(1)
+    if mode == "reject": die("HTTP 409: conflict")
     b = json.load(sys.stdin); path = a[-3]
-    if s.get(path) and b.get("sha") != s[path]["sha"]: sys.stderr.write("HTTP 409: sha mismatch"); sys.exit(1)
-    s[path] = {"sha": hashlib.sha1(b["content"].encode()).hexdigest(), "content": b["content"], "n": s.get(path, {}).get("n", 0) + 1}
-    json.dump(s, open(store, "w")); print(json.dumps({"commit": {"sha": "c0ffee"}}))
+    if s.get(path) and b.get("sha") != s[path]["sha"]: die("HTTP 409: sha mismatch")
+    save(path, base64.b64decode(b["content"])); json.dump(s, open(store, "w")); print(json.dumps({"commit": {"sha": "c0ffee"}}))
+elif "POST" in a and a[-3].endswith("/git/trees"):
+    b = json.load(sys.stdin); json.dump(b["tree"], open(pend, "w")); root = a[-3][:-len("git/trees")] + "contents/"
+    same = all(s.get(root + f["path"], {}).get("sha") == blob(f["content"].encode()) for f in b["tree"])
+    print(json.dumps({"sha": "T" if same else "T2"}))
+elif "POST" in a: print(json.dumps({"sha": "c0ffee", "committer": {"date": "2026-01-01T00:00:00Z"}}))
+elif "PATCH" in a:
+    if mode == "reject": die("HTTP 422: Update is not a fast forward")
+    if mode == "race" and not os.path.exists(d + "/raced"): open(d + "/raced", "w").close(); die("HTTP 422: Update is not a fast forward")
+    root = a[-3].split("git/refs")[0] + "contents/"
+    for f in json.load(open(pend)): save(root + f["path"], f["content"].encode())
+    json.dump(s, open(store, "w")); open(d + "/commits", "a").write("x"); print("{}")
+elif "/git/ref/" in a[-1]: print(json.dumps({"object": {"sha": "H"}}))
+elif "/git/commits/" in a[-1]: print(json.dumps({"sha": "H", "tree": {"sha": "T"}, "committer": {"date": "2026-01-01T00:00:00Z"}}))
 elif "/commits?" in a[-1]: print(json.dumps([{"sha": "c0ffee"}]))
 else:
     path = a[-1].split("?")[0]
-    if path not in s: sys.stderr.write("HTTP 404: Not Found"); sys.exit(1)
+    inside = [k for k in s if k.rsplit("/", 1)[0] == path]
+    if inside: print(json.dumps([{"path": k.split("/contents/")[1], "sha": "0" if mode == "corrupt" else s[k]["sha"]} for k in inside])); sys.exit()
+    if path not in s: die("HTTP 404: Not Found")
     c = s[path]["content"]
     if mode == "corrupt": c = base64.b64encode(b"other").decode()
     print(json.dumps({"sha": s[path]["sha"], "content": c}))
@@ -30,6 +47,9 @@ else:
 
 def line(kind, **kw):
     return json.dumps({"type": kind, "timestamp": kw.pop("ts", "2026-01-01T00:00:00Z"), **kw}, ensure_ascii=False) + "\n"
+
+
+def iso(late=0): return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + late))
 
 
 def prompt(t):
@@ -236,9 +256,9 @@ class Detail(Base):
         p = {"path": "C:/demo/project-a", "name": "demo", "mode": "auto", "authorized_by": "x", "authorization_ref": "y", "valid_until": "2999-01-01", **kw}
         (self.root / "sync_projects.json").write_text(json.dumps({"projects": [p]}))
 
-    def store(self):
+    def store(self, live=False):
         f = self.gh / "store.json"
-        return {k: (base64.b64decode(v["content"]).decode(), v["n"]) for k, v in json.loads(f.read_text()).items()} if f.exists() else {}
+        return {k: (base64.b64decode(v["content"]).decode(), v["n"]) for k, v in json.loads(f.read_text()).items() if live or not k.endswith("LIVE.md")} if f.exists() else {}
 
     def text(self): return "".join(v[0] for k, v in sorted(self.store().items()) if "/session-" in k)
 
@@ -311,6 +331,33 @@ class Detail(Base):
         self.put("C--demo-project-a/s1.jsonl", use("9", "TaskUpdate", taskId="1", status="completed")); self.run_("once"); p = page()
         for m in ("Blocked: none", "Next: TWO; THREE\n", "1 of 3 tasks (33%)"): self.assertIn(m, p)
 
+    def test_unfinished_turn_is_uploaded_while_the_command_runs(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("ASKED") + line("assistant", uuid="u2", ts=iso(1), message={"content": [{"type": "text", "text": "WORKING"},
+                 {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "long job"}}]}))
+        o = Path(self.env["CC_ARCHIVE_TASKS"]) / "h/s1/tasks/b1.output"; o.parent.mkdir(parents=True); o.write_text("STEP-1\nhalf-written pass")
+        self.run_("once"); st = self.store(live=True); everything = "".join(v[0] for v in st.values())
+        for m in ("ASKED", "WORKING", "STEP-1", "Bash since 20", "waiting for Bash"): self.assertIn(m, everything)
+        self.assertNotIn("half-written", everything); self.assertEqual((self.gh / "commits").read_text(), "x")        # one commit for all files
+        o.write_text("STEP-1\nSTEP-2\n"); self.run_("once"); self.assertIn("STEP-2", "".join(v[0] for v in self.store().values()))
+        self.put("C--demo-project-a/s1.jsonl", line("user", uuid="u3", ts=iso(), message={"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]})); self.run_("once")
+        self.assertIn("no call running", next(v[0] for k, v in self.store(live=True).items() if k.endswith("LIVE.md")))
+        page = lambda: next(v[0] for k, v in self.store(live=True).items() if k.endswith("LIVE.md"))
+        self.put("C--demo-project-a/s1.jsonl", line("assistant", uuid="u4", ts=iso(), message={"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "bg"}}]})
+                 + line("user", uuid="u5", ts=iso(), message={"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "Command running in background with ID: b1. Output is"}]})); self.run_("once")
+        self.assertIn("waiting for Bash in the background since 20", page()); self.assertIn("output last written 20", "".join(v[0] for v in self.store().values()))
+        self.put("C--demo-project-a/s1.jsonl", line("queue-operation", operation="enqueue", content="<task-notification>\n<task-id>b1</task-id>")); self.run_("once"); self.assertIn("no call running", page())
+        h = self.health()["latency_1h"]; self.assertEqual((h["events"], h["waiting"]), (4, 0)); self.assertLess(h["max_s"], 60)
+
+    def test_someone_else_pushing_at_the_same_time(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("ONE")); self.mode("race"); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue(self.health()["ok"])
+
+    def test_index_says_why_there_is_no_detail(self):
+        (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True})); n = lambda t: line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": t})
+        self.put("C--demo-project-a/s1.jsonl", n("fine")); self.put("C--demo-project-a/s2.jsonl", n("ClientCorp")); self.put("C--else/s3.jsonl", n("SECRET-NAME")); self.run_("once")
+        self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"; time.sleep(0.05); self.run_("once"); p = next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md"))
+        for m in ("yes: automatic", "no: held for review", "no: project not approved"): self.assertIn(m, p)
+        self.assertNotIn("SECRET-NAME", p)
+
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")
         rows = [x.split(",") for x in (self.root / "status/metrics.csv").read_text().splitlines()]
@@ -329,12 +376,14 @@ class Detail(Base):
 
     def test_parts_stay_below_the_github_limit(self):
         zh = "\u6e2c\u8a66" * 700000 + "\n" + "\u6e2c\u8a66\n" * 200000
-        self.put("C--demo-project-a/s1.jsonl", prompt(zh)); self.run_("once")
+        self.put("C--demo-project-a/s1.jsonl", prompt(zh))
+        for _ in range(3): self.run_("once")                                       # 4 MB per commit
+        self.assertEqual(self.health()["detail"]["queued"], 0)
         self.assertIn(zh, self.text()); self.assertLess(max(len(v[0].encode()) for v in self.store().values()), 1_000_000)
 
     def test_retry_after_failures(self):
         self.put("C--demo-project-a/s1.jsonl", prompt("ONE"))
-        for m in ("offline", "reject", "corrupt"): self.mode(m); self.run_("once"); self.assertGreater(self.health()["detail"]["queued"], 0, m); time.sleep(0.9)
+        for m, w in (("offline", 0.5), ("reject", 0.9), ("corrupt", 1.8)): self.mode(m); self.run_("once"); self.assertGreater(self.health()["detail"]["queued"], 0, m); time.sleep(w)
         self.mode("ok"); time.sleep(0.8); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue(self.health()["ok"])
 
 

@@ -1,6 +1,11 @@
 # Changelog
 
 ## 2026-12-23
+- Near real-time sync: the worker looks every 15 s and uploads all changes in one commit every 30 s, also during an unfinished turn. Before, each file was uploaded at most every 5 minutes.
+- New `LIVE.md` per project; progress pages show running calls, background tasks and the time of their last output.
+- The delay from event to readable on GitHub is measured for every entry. New `tools/latency.py` measures it from outside.
+- The status index says why a session has no full record on GitHub.
+- An outage is retried every 30 s instead of with growing waits.
 - Progress pages show dependencies, blocked and next tasks, the phase if given, and failed tool calls.
 - The worker writes one line of health data per cycle to `status/metrics.csv`.
 - Fixed: `deploy.ps1` left an old worker running if the watchdog had started it. It now also waits until the new worker reports.

@@ -27,16 +27,17 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-FORMAT = 6                                                # raise when counting or staging rules change: everything is recomputed
+FORMAT = 7                                                # raise when counting or staging rules change: everything is recomputed
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
-INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 60)
+INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
+FULL_EVERY = min(60.0, INTERVAL * 4)                      # health check, status pages, recordings
 STALE_S = max(180.0, INTERVAL * 3)
 ACTIVE_S = 15 * 60
-INDEX_EVERY = float(os.environ.get("CC_ARCHIVE_INDEX_EVERY") or 600)
+INDEX_EVERY = float(os.environ.get("CC_ARCHIVE_INDEX_EVERY") or 120)
 INDEX_DAYS = 14
-DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 300)
-PART = 600_000                                            # bytes; GitHub cannot return files over 1 MB
-MAX_UPLOADS = 40
+DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 30)    # one commit for all changes; GitHub allows about 500 writes an hour
+PART = 200_000                                            # bytes; only the last part of a session is uploaded again
+MAX_FILES, MAX_BYTES = 100, 4_000_000                      # per commit
 FINISH_S = float(os.environ.get("CC_ARCHIVE_FINISH_S") or 600)
 INDEX_NAME = "SESSION_STATUS.md"
 MAX_BACKOFF = 3600
@@ -125,8 +126,27 @@ def db():
       CREATE TABLE IF NOT EXISTS staged(sid TEXT PRIMARY KEY, project TEXT, mark TEXT, state TEXT, redactions INT, at TEXT);
       CREATE TABLE IF NOT EXISTS detail(path TEXT PRIMARY KEY, sid TEXT, project TEXT, sha TEXT, approved_sha TEXT DEFAULT '',
         reviewer TEXT DEFAULT '', synced_sha TEXT DEFAULT '', commit_sha TEXT DEFAULT '', verified_at TEXT DEFAULT '', bytes INT);
+      CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, sid TEXT, project TEXT, ts REAL, seen_at REAL, committed_at REAL, synced_at REAL, commit_sha TEXT);
+      CREATE INDEX IF NOT EXISTS events_sid ON events(sid, synced_at);
+      CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
     """)
     return c
+
+
+def get(c, key, default=""):
+    r = c.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+    return r["value"] if r else default
+
+
+def put(c, key, value):
+    c.execute("INSERT OR REPLACE INTO kv VALUES(?,?)", (key, str(value)))
+
+
+def epoch(iso):
+    try:
+        return dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError):
+        return 0.0
 
 
 # ---------------------------------------------------------------- retry bookkeeping (survives restarts)
@@ -135,13 +155,14 @@ def due(c, key):
     return not r or r["next_at"] <= time.time()
 
 
-def failed(c, key, component, ex, session=""):
+def failed(c, key, component, ex, session="", longest=MAX_BACKOFF):
     r = c.execute("SELECT n FROM fails WHERE key=?", (key,)).fetchone()
     n = (r["n"] if r else 0) + 1
     c.execute("INSERT OR REPLACE INTO fails VALUES(?,?,?,?)",
-              (key, n, time.time() + min(MAX_BACKOFF, INTERVAL * 2 ** min(n - 1, 10)), f"{type(ex).__name__}: {ex}"[:300]))
+              (key, n, time.time() + min(longest, INTERVAL * 2 ** min(n - 1, 10)), f"{type(ex).__name__}: {ex}"[:300]))
     c.commit()
-    log_error(component, ex, session, n)
+    if n & (n - 1) == 0:                                  # 1st, 2nd, 4th, 8th ... failure; a long outage must not fill the log
+        log_error(component, ex, session, n)
 
 
 def succeeded(c, key, component, session=""):
@@ -470,6 +491,34 @@ def upload(t, name, data):
     return commit
 
 
+def push_batch(t, items):
+    """All files in one commit, on top of whatever is on the branch now. Returns commit and commit time after reading the
+    branch back: every file must have the expected content there."""
+    repo, want = f"repos/{t['repo']}", {f"{t['dir']}/{n}": d for n, d in items.items()}
+    for attempt in range(4):
+        head = gh_api(f"{repo}/git/ref/heads/{t['branch']}")["object"]["sha"]
+        base = gh_api(f"{repo}/git/commits/{head}")
+        tree = gh_api("-X", "POST", f"{repo}/git/trees", body={"base_tree": base["tree"]["sha"], "tree": [
+            {"path": n, "mode": "100644", "type": "blob", "content": d.decode("utf-8")} for n, d in want.items()]})["sha"]
+        if tree == base["tree"]["sha"]:                   # already there, for example after a crash before the checkpoint
+            commit = base
+            break
+        commit = gh_api("-X", "POST", f"{repo}/git/commits", body={"message": f"live: {len(items)} files", "tree": tree, "parents": [head]})
+        try:
+            gh_api("-X", "PATCH", f"{repo}/git/refs/heads/{t['branch']}", body={"sha": commit["sha"], "force": False})
+            break
+        except RuntimeError as ex:                        # someone else pushed in between: build on their commit
+            if attempt == 3 or not re.search(r"fast.forward|HTTP 409|HTTP 422", str(ex)):
+                raise
+    blob = lambda d: hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()
+    for attempt in range(3):
+        there = {f["path"]: f["sha"] for folder in {n.rsplit("/", 1)[0] for n in want} for f in gh_api(f"{repo}/contents/{folder}?ref={t['branch']}")}
+        if all(there.get(n) == blob(d) for n, d in want.items()):
+            return commit["sha"], epoch(commit["committer"]["date"])
+        time.sleep(1)
+    raise RuntimeError("remote content does not match after upload")
+
+
 def code(kind, value):
     """Anonymous but stable. The salt stays on this computer; SESSION_INDEX.md shows which code is which."""
     p = ROOT / "salt"
@@ -493,6 +542,19 @@ def session_row(s):
 COLS = "Last activity (UTC) | State | Prompts | Tools | Tool errors | API errors | Compactions | Subagents | Tasks done"
 
 
+def detail_state(c, sid, modes):
+    """Fixed texts only, so that a reader can tell a policy decision from a fault."""
+    r = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
+    if not r or r["project"] not in modes:
+        return "no: project not approved for upload"
+    if r["state"] != "staged":
+        return "no: held for review, may contain restricted content"
+    if modes[r["project"]] == "auto":
+        return "yes: automatic"
+    left = c.execute("SELECT COUNT(*) FROM detail WHERE sid=? AND approved_sha<>sha", (sid,)).fetchone()[0]
+    return "waiting for a person's approval" if left else "yes: approved"
+
+
 def publish_index(c, t):
     """Fixed layout, numbers and codes only. Nothing here is copied from a session's text, names or paths."""
     key = "sync:" + INDEX_NAME
@@ -501,17 +563,17 @@ def publish_index(c, t):
         return
     if prev and time.time() - dt.datetime.fromisoformat(prev["verified_at"]).timestamp() < INDEX_EVERY:
         return
-    rows = []
+    rows, modes = [], {p["name"]: p["mode"] for p in sync_projects()}
     for s in c.execute("SELECT * FROM sessions ORDER BY last DESC"):
         last, cells = session_row(s)
         if last > time.time() - INDEX_DAYS * 86400:
-            rows.append("| " + " | ".join(map(str, [code("s", s["sid"]), code("p", s["project"]), *cells])) + " |")
+            rows.append("| " + " | ".join(map(str, [code("s", s["sid"]), code("p", s["project"]), *cells, detail_state(c, s["sid"], modes)])) + " |")
     digest = hashlib.sha256("\n".join(rows).encode()).hexdigest()
     if prev and prev["sha"] == digest:
         return
     body = "\n".join(["# Claude Code session status", "", f"Generated {now()}. Sessions of the last {INDEX_DAYS} days on one computer. "
                       "Codes are anonymous; no names, paths or conversation text.", "",
-                      f"| Session | Project | {COLS} |", "|" + " --- |" * 11, *rows, ""])
+                      f"| Session | Project | {COLS} | Full record on GitHub |", "|" + " --- |" * 12, *rows, ""])
     try:
         commit = upload(t, INDEX_NAME, body.encode("utf-8"))
         c.execute("INSERT OR REPLACE INTO outbox VALUES(?,?,?,?,?,?,?)", (INDEX_NAME, digest, "", "", "index", commit, now()))
@@ -614,25 +676,37 @@ def _parts(name, text):
     return {f"{name}-{i:04d}.md": t for i, t in enumerate(out, 1)}
 
 
-def _progress(s, entries, files):
+BG_START = re.compile(r"^Command running in background with ID: (\w+)|^Async agent launched[\s\S]*?agentId: (\w+)")
+BG_END = re.compile(r"<task-id>(\w+)</task-id>|<task_id>(\w+)</task_id>\s*(?:<task_type>\w+</task_type>\s*)?<status>(?:completed|failed|killed|stopped)")
+
+
+def _progress(s, entries, files, written):
     """Task list, counts, failed calls and the latest messages of one session on one page. Nothing here is estimated."""
-    tasks, last, calls, failed = {}, {}, {}, []
+    tasks, last, calls, failed, finished, background, ended = {}, {}, {}, [], set(), {}, set()
     new = lambda text, state="pending": {"text": text, "state": state, "after": set(), "phase": ""}
     for e in entries:
+        content = (e.get("message") or {}).get("content")
+        if e.get("type") in ("user", "queue-operation"):
+            ended |= {a or b for a, b in BG_END.findall(_text(content or e.get("content")))}
         if e.get("type") not in ("user", "assistant"):
             continue
-        content = (e.get("message") or {}).get("content")
         if isinstance(content, str) and e.get("type") == "user" and not e.get("isMeta"):
             last["user"] = content
         for b in content if isinstance(content, list) else []:
+            if b.get("type") == "tool_result":
+                finished.add(b.get("tool_use_id"))
+                for m in BG_START.finditer(_text(b.get("content"))):
+                    background[m[1] or m[2]] = calls.get(b.get("tool_use_id"), ("tool", (e.get("timestamp") or "")[:19].replace("T", " "), ""))
             if b.get("type") == "text" and not e.get("isMeta"):
                 last[e.get("type")] = b.get("text", "")
             elif b.get("type") == "tool_result" and b.get("is_error"):
                 why = next((x.strip() for x in _text(b.get("content")).splitlines() if x.strip()), "")
-                failed.append(f"- {(e.get('timestamp') or '')[:16].replace('T', ' ')} {calls.get(b.get('tool_use_id'), 'tool')}: {why[:200]}")
+                failed.append(f"- {(e.get('timestamp') or '')[:16].replace('T', ' ')} {calls.get(b.get('tool_use_id'), ('tool',))[0]}: {why[:200]}")
             elif b.get("type") == "tool_use":
                 i, name = b.get("input") or {}, b.get("name")
-                calls[b.get("id")] = name
+                if name in ("TaskStop", "KillShell"):
+                    ended.add(str(i.get("task_id") or i.get("shell_id")))
+                calls[b.get("id")] = (name, (e.get("timestamp") or "")[:19].replace("T", " "), str(i.get("command") or i.get("description") or i.get("file_path") or ""))
                 if name == "TodoWrite":
                     tasks = {str(n): new(x.get("content", ""), x.get("status", "pending")) for n, x in enumerate(i.get("todos") or [], 1)}
                 elif name == "TaskCreate":
@@ -670,9 +744,16 @@ def _progress(s, entries, files):
     for n, t in tasks.items():
         after = f"; after {', '.join('#' + x for x in sorted(t['after']))}" if t["after"] else ""
         lines.append(f"- [{'x' if t['state'] == 'completed' else ' '}] #{n} {t['text']} ({t['state']}{after})")
+    running_calls = [x for k, x in calls.items() if k not in finished]
+    still = [(f"{x[0]} in the background", *x[1:], k) for k, x in background.items() if k not in ended]
+    seen = lambda k: f"; output last written {written['output-' + k]} UTC" if "output-" + k in written else ""
+    lines += ["", "## Running now", "", *([f"- {x[0]} since {x[1]} UTC{seen(x[3]) if len(x) > 3 else ''}: {' '.join(x[2].split())[:300]}" for x in [*running_calls, *still]]
+                                          + ["", "No end recorded yet. A result appears here only after Claude Code has saved it; output written so far is in the output files below."]
+                                          if running_calls or still else ["none"])]
     lines += ["", "## Failed tool calls", "", *(failed[-20:] or ["none"])]
     return "\n".join([*lines, "", "## Latest prompt", "", short(last.get("user", "")), "", "## Latest reply", "", short(last.get("assistant", "")), "",
-                      "## Files", "", *[f"- {f}" for f in files], ""])
+                      "## Files", "", *[f"- {f}" + next((f" (last written {w} UTC)" for k, w in written.items() if f.startswith(k + "-0")), "") for f in files], ""]), \
+        [f"{x[0]} since {x[1]} UTC" for x in [*running_calls, *still]]
 
 
 def stage(c, p):
@@ -684,23 +765,32 @@ def stage(c, p):
             continue
         sid = Path(row["rel"]).stem
         own = c.execute("SELECT * FROM files WHERE rel=? OR rel LIKE ? ORDER BY rel", (row["rel"], f"{parts[0]}/{sid}/%")).fetchall()
-        mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"]] for f in own] + [p["path"], p["name"], terms, FORMAT]).encode()).hexdigest()
+        still = lambda f: f["rel"].endswith(".output") and time.time() - f["mtime"] / 1e9 < 60      # may still be growing
+        mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"], still(f)] for f in own] + [p["path"], p["name"], terms, FORMAT]).encode()).hexdigest()
         old = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
         if old and old["mark"] == mark:
             continue
-        entries, texts = [], {}
+        entries, texts, events, written = [], {}, [], {}
         for f in own:
             rel = Path(f["rel"])
             for g in range(1, f["gen"] + 1):
                 tag = f"-gen{g}" if g > 1 else ""
                 if rel.suffix == ".jsonl":
                     raw = _gen_path(RAW, rel, g).read_bytes()
+                    rows = [json.loads(x) for x in raw.splitlines() if x.startswith(b"{")]
+                    events += [(e["uuid"], sid, p["name"], epoch(e["timestamp"]), time.time()) for e in rows
+                               if e.get("uuid") and e.get("timestamp") and e.get("type") in ("user", "assistant", "system")]
                     if len(rel.parts) == 2:
-                        entries += [json.loads(x) for x in raw.splitlines() if x.startswith(b"{")]
+                        entries += rows
                     name = "session" if len(rel.parts) == 2 else rel.stem
                     texts[re.sub(r"[^\w-]", "_", name) + tag] = _gen_path(MD, rel, g, ".md").read_text(encoding="utf-8")
                 elif rel.suffix in (".txt", ".output"):
-                    texts["output-" + re.sub(r"[^\w-]", "_", rel.stem) + tag] = _gen_path(RAW, rel, g).read_text(encoding="utf-8", errors="replace")
+                    text = _gen_path(RAW, rel, g).read_text(encoding="utf-8", errors="replace")
+                    if still(f):                          # a half-written last line could hide a secret from the masks
+                        text = text[:text.rfind("\n") + 1]
+                    name = "output-" + re.sub(r"[^\w-]", "_", rel.stem)
+                    texts[name + tag] = text
+                    written[name] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(f["mtime"] / 1e9))
         dirs = {_norm(e["cwd"]) for e in entries if e.get("cwd")}
         root, state = _norm(p["path"]), "staged"
         if terms is None:
@@ -716,7 +806,10 @@ def stage(c, p):
                 text, k = clean(text)
                 n += k
                 docs.update(_parts(name, text))
-            text, k = clean(_progress(c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone(), entries, sorted(docs)))
+            page, running = _progress(c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone(), entries, sorted(docs), written)
+            text, k = clean(page)
+            put(c, "running:" + sid, json.dumps(running))
+            c.executemany("INSERT OR IGNORE INTO events(id,sid,project,ts,seen_at) VALUES(?,?,?,?,?)", events)
             docs["progress.md"] = text
             for name, text in docs.items():
                 path, data = f"{p['name']}/{code('s', sid)}/{name}", text.encode("utf-8", "replace")
@@ -730,9 +823,37 @@ def stage(c, p):
 RELEASABLE = "sha<>synced_sha AND sid IN (SELECT sid FROM staged WHERE state='staged')"
 
 
+def latency(c, since, project=None):
+    """Seconds from the time Claude Code gave an event until it was read back from GitHub."""
+    since = max(since, float(get(c, "live_since", 0)))    # older records were uploaded late by an earlier version
+    q, args = "SELECT ts, synced_at FROM events WHERE ts>=?", [since]
+    if project:
+        q, args = q + " AND project=?", [since, project]
+    rows = c.execute(q, args).fetchall()
+    v = sorted(r["synced_at"] - r["ts"] for r in rows if r["synced_at"])
+    at = lambda f: round(v[min(len(v) - 1, int(f * len(v)))], 1) if v else ""
+    return {"events": len(rows), "waiting": len(rows) - len(v), "p50_s": at(0.5), "p95_s": at(0.95), "max_s": at(1)}
+
+
+def live_page(c, t, p):
+    """Entry page of a project: state of every session and a direct link to every file."""
+    link, l = f"https://github.com/{t['repo']}/blob/{t['branch']}/{t['dir']}", latency(c, time.time() - 3600, p["name"])
+    out = [f"# {p['name']}: live record", "", f"- Last checked: {now()}", "- New events are looked for every "
+           f"{INTERVAL:g} s and uploaded at most every {DETAIL_EVERY:g} s, also while Claude Code is still working.",
+           f"- Last hour, time from event to readable here: {l['events']} events, median {l['p50_s']} s, 95% within {l['p95_s']} s, longest {l['max_s']} s (the newest events are added next time)"]
+    for s in c.execute("SELECT s.* FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? AND g.state='staged' ORDER BY s.last DESC LIMIT 15", (p["name"],)):
+        run, k = json.loads(get(c, "running:" + s["sid"], "[]")), code("s", s["sid"])
+        files = [r["path"] for r in c.execute("SELECT path FROM detail WHERE sid=? ORDER BY path", (s["sid"],))]
+        out += ["", f"## Session {k}", "", f"- Last event: {s['last'][:19].replace('T', ' ')} UTC",
+                f"- State: {'waiting for ' + ', '.join(run) if run else 'no call running'}", *[f"- {link}/{f}" for f in files]]
+    return ("\n".join(out) + "\n").encode()
+
+
 def sync_detail(c, t):
-    left = MAX_UPLOADS
-    for p in sync_projects():
+    ready, projects = [], sync_projects()
+    if not get(c, "live_since"):
+        put(c, "live_since", time.time())
+    for p in projects:
         key = "stage:" + p["name"]
         if due(c, key):
             try:
@@ -741,24 +862,44 @@ def sync_detail(c, t):
                 c.commit()
             except Exception as ex:
                 c.rollback()
-                failed(c, key, "stage", ex)
-        for d in c.execute(f"SELECT * FROM detail WHERE project=? AND {RELEASABLE} ORDER BY path", (p["name"],)).fetchall():
-            key = "detail:" + d["path"]
-            if left <= 0 or not due(c, key) or (p["mode"] != "auto" and d["approved_sha"] != d["sha"]):
-                continue
-            if d["verified_at"] and time.time() - dt.datetime.fromisoformat(d["verified_at"]).timestamp() < DETAIL_EVERY:
-                continue
-            left -= 1
-            try:
-                data = (OUTBOX / "detail" / d["path"]).read_bytes()
-                if hashlib.sha256(data).hexdigest() != d["sha"]:
-                    raise RuntimeError("staged file was changed; it will not be uploaded")
-                commit = upload(t, d["path"], data)
-                c.execute("UPDATE detail SET synced_sha=?, commit_sha=?, verified_at=? WHERE path=?", (d["sha"], commit, now(), d["path"]))
-                succeeded(c, key, "detail", d["sid"])
-                c.commit()
-            except Exception as ex:
-                failed(c, key, "detail", ex, d["sid"])
+                failed(c, key, "stage", ex, longest=120)
+        ready += [(p, d) for d in c.execute(f"SELECT * FROM detail WHERE project=? AND {RELEASABLE} ORDER BY path", (p["name"],)).fetchall()
+                  if p["mode"] == "auto" or d["approved_sha"] == d["sha"]]
+    since = time.time() - float(get(c, "batch_at", 0))
+    if since < DETAIL_EVERY - INTERVAL / 2 or not due(c, "batch"):      # half a cycle early, or a hair's breadth costs a whole one
+        return
+    items, rows, size = {}, {}, 0
+    for p, d in ready:
+        if d["path"] in items or len(items) >= MAX_FILES or (items and size + d["bytes"] > MAX_BYTES):
+            continue
+        data = (OUTBOX / "detail" / d["path"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != d["sha"]:
+            failed(c, "detail:" + d["path"], "detail", RuntimeError("staged file was changed; it will not be uploaded"), d["sid"])
+            continue
+        items[d["path"]], rows[d["path"]], size = data, d, size + len(data)
+    for p in {p["name"]: p for p in projects if p["mode"] == "auto"}.values():
+        sids = [r["sid"] for r in c.execute("SELECT sid FROM staged WHERE project=? AND state='staged'", (p["name"],))]
+        busy = since > 120 and any(get(c, "running:" + x, "[]") != "[]" and epoch(c.execute("SELECT last FROM sessions WHERE sid=?", (x,)).fetchone()["last"]) > time.time() - 3600 for x in sids)
+        if busy or any(d["project"] == p["name"] for d in rows.values()):
+            items[p["name"] + "/LIVE.md"] = live_page(c, t, p)
+    if not items:
+        return
+    put(c, "batch_at", time.time())
+    try:
+        commit, committed = push_batch(t, items)
+        for path, d in rows.items():
+            c.execute("UPDATE detail SET synced_sha=?, commit_sha=?, verified_at=? WHERE path=?", (d["sha"], commit, now(), path))
+            c.execute("DELETE FROM fails WHERE key=?", ("detail:" + path,))
+        for sid in {d["sid"] for d in rows.values()}:
+            if not c.execute("SELECT 1 FROM detail WHERE sid=? AND sha<>synced_sha", (sid,)).fetchone():
+                c.execute("UPDATE events SET committed_at=?, synced_at=?, commit_sha=? WHERE sid=? AND synced_at IS NULL", (committed, time.time(), commit, sid))
+        c.execute("DELETE FROM events WHERE ts<?", (time.time() - INDEX_DAYS * 86400,))
+        succeeded(c, "batch", "batch")
+        c.commit()
+    except Exception as ex:
+        c.rollback()
+        limited = re.search(r"rate limit|HTTP 429|abuse", str(ex), re.I)      # GitHub asks to slow down; an outage needs quick retries
+        failed(c, "batch", "batch", ex, longest=900 if limited else DETAIL_EVERY)
 
 
 def verify_project(c, name):
@@ -837,7 +978,7 @@ def health(c):
         alerts.append(f"{len(fails)} items are waiting for a retry")
     return {"at": now(), "ok": not alerts, "alerts": alerts, "worker_pid": beat.get("pid"), "heartbeat_age_s": int(age),
             "files": len(known), "not_archived": lag[:20], "bad_copies": bad_copy[:20], "retrying": fails[:20],
-            "hooks": hooks, "outbox": out, "detail": detail, "last_sync": dict(last) if last else None, "status_index": dict(idx) if idx else None, "last_archived":
+            "hooks": hooks, "outbox": out, "detail": detail, "latency_1h": latency(c, time.time() - 3600), "last_sync": dict(last) if last else None, "status_index": dict(idx) if idx else None, "last_archived":
             (c.execute("SELECT MAX(at) FROM files").fetchone()[0])}
 
 
@@ -853,6 +994,7 @@ def write_status(c):
         "# GitHub sync", "", "Files and session records need a person's approval, except projects with a recorded authorization. The anonymous session status is automatic.", "",
         f"- Session status last uploaded: {ix.get('verified_at', 'never')} {ix.get('commit_sha', '')}",
         *[f"- Session records, {k.replace('_', ' ')}: {v}" for k, v in h["detail"].items()],
+        "- Last hour, event to readable on GitHub: " + ", ".join(f"{k} {v}" for k, v in h["latency_1h"].items()),
         f"- Single files waiting for review: {h['outbox']['pending_review']}", f"- Approved, not yet uploaded: {h['outbox']['approved']}",
         f"- Uploaded and verified: {h['outbox']['synced']}",
         f"- Last verified upload: {ls.get('verified_at', 'none')} {ls.get('name', '')} {ls.get('commit_sha', '')}", ""]))
@@ -865,7 +1007,7 @@ def write_status(c):
     return h
 
 
-METRICS = "at,worker_pid,cycle_s,files,behind,bad_copies,queued,uploaded,held,failing,errors_logged,cpu_s,memory_mb,latest_commit"
+METRICS = "at,worker_pid,cycle_s,files,behind,bad_copies,queued,uploaded,held,failing,errors_logged,cpu_s,memory_mb,latest_commit,events_1h,events_waiting,latency_p50_s,latency_p95_s,latency_max_s"
 
 
 def memory_mb():
@@ -885,25 +1027,27 @@ def memory_mb():
 def write_metrics(c, h, seconds):
     """One line per cycle. A gap between two lines means that the worker or the computer was not running."""
     p, log = STATUS / "metrics.csv", ROOT / "errors.jsonl"
-    if p.exists() and p.stat().st_size > 5_000_000:
-        os.replace(p, p.with_name("metrics.old.csv"))
+    if p.exists() and (p.stat().st_size > 5_000_000 or p.open(encoding="utf-8").readline().strip() != METRICS):
+        os.replace(p, p.with_name(f"metrics-{time.strftime('%Y%m%d-%H%M%S')}.csv"))
     last = c.execute("SELECT commit_sha FROM (SELECT commit_sha, verified_at FROM detail UNION ALL SELECT commit_sha, verified_at FROM outbox) "
                      "WHERE commit_sha<>'' ORDER BY verified_at DESC LIMIT 1").fetchone()
     row = [h["at"], os.getpid(), round(seconds, 1), h["files"], len(h["not_archived"]), len(h["bad_copies"]), h["detail"]["queued"], h["detail"]["uploaded"],
            h["detail"]["held_sessions"], len(h["retrying"]), len(log.read_bytes().splitlines()) if log.exists() else 0,
-           round(time.process_time(), 1), memory_mb(), last[0][:12] if last else ""]
+           round(time.process_time(), 1), memory_mb(), last[0][:12] if last else "", *h["latency_1h"].values()]
     with open(p, "a", encoding="utf-8", newline="\n") as f:
         f.write(("" if f.tell() else METRICS + "\n") + ",".join(map(str, row)) + "\n")
 
 
-def cycle(c):
+def cycle(c, full=True):
     t0 = time.time()
     reindex(c)
     changed, errors = scan(c)
-    finish_recordings(c)
+    if full:
+        finish_recordings(c)
     sync(c)
     write_atomic(BEAT, json.dumps({"t": time.time(), "pid": os.getpid(), "at": now(), "changed": changed, "errors": errors}))
-    write_metrics(c, write_status(c), time.time() - t0)
+    if full:
+        write_metrics(c, write_status(c), time.time() - t0)
     return changed, errors
 
 
@@ -911,10 +1055,13 @@ def worker():
     lock = SingleInstance("worker.lock")
     if not lock.acquire():
         return
-    c = db()
+    c, full_at = db(), 0.0
     while True:
+        began = time.time()
         try:
-            cycle(c)
+            full = began - full_at >= FULL_EVERY
+            cycle(c, full)
+            full_at = began if full else full_at
         except Exception as ex:
             log_error("worker", ex)
             try:
@@ -923,7 +1070,7 @@ def worker():
                 pass
             time.sleep(5)
             c = db()
-        time.sleep(INTERVAL)
+        time.sleep(max(1.0 if INTERVAL >= 5 else 0.05, INTERVAL - (time.time() - began)))
 
 
 def watchdog():

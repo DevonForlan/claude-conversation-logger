@@ -11,7 +11,9 @@ The stability run has not reached 60 minutes without a break yet: the computer w
 
 ## Limits
 
-- New text is archived within about 60 seconds. GitHub follows within about 5 more minutes.
+- New text is archived within about 15 seconds and is normally readable on GitHub within 60 seconds. An outage adds its own length.
+- A reply that is still being typed and the result of a running command are not on disk yet, so they cannot be uploaded. The page says what is still running.
+- A restricted name holds a session from the moment it appears. In automatic mode, earlier parts of that session may already be uploaded, so only projects without client content may be automatic.
 - Nothing is archived or uploaded while the computer sleeps. The worker catches up within about a minute after it wakes.
 - If the worker is killed, the watchdog restarts it within 5 minutes.
 - Output of a command killed before it finished is not in the transcript. It is in the screen recording if it was shown.
