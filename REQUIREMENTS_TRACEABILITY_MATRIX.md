@@ -2,7 +2,7 @@
 
 2026-12-23. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), PARTIAL (tested in part, the rest is named), NOT_TESTED or BLOCKED.
 
-45 requirements: 34 VERIFIED, 7 NOT_TESTED, 4 BLOCKED.
+52 requirements: 45 VERIFIED, 3 PARTIAL, 1 NOT_TESTED, 3 BLOCKED.
 
 ## 1. Root cause and compatibility
 
@@ -74,7 +74,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R35 | Watchdog restarts a dead worker | IMPLEMENTED | VERIFIED | TEST_REPORT 13, 27 | - | - |
 | R36 | Health and sync status, alerts | IMPLEMENTED | VERIFIED | HEALTH_STATUS.md, SYNC_STATUS.md | Alerts are written to a file; there is no pop-up | - |
-| R37 | 60 minutes without a break | IMPLEMENTED | VERIFIED | TEST_REPORT 27, STABILITY_60MIN_A.csv | - | - |
+| R37 | 60 minutes without a break | IMPLEMENTED | VERIFIED | TEST_REPORT 27, 31e, STABILITY_60MIN_A.csv, STABILITY_60MIN_B.csv | - | - |
 | R38 | Recovery after network, login and push failures | IMPLEMENTED | VERIFIED | TEST_REPORT 26 | - | - |
 | R39 | Resumes after being idle or asleep | IMPLEMENTED | VERIFIED | TEST_REPORT 28 | - | - |
 | R40 | Starts after signing in to Windows | IMPLEMENTED | PARTIAL | Logon trigger registered; start by the same task and by the watchdog tested; the sign-in itself not | Sign out and in once, then run health | Would close the work in progress |

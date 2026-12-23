@@ -2,7 +2,7 @@
 
 Local recording is complete and needs no setup per project. Complete records reach GitHub automatically, tested end to end with a synthetic project. Real projects are not switched to automatic sync, because company policy requires review and authorization first.
 
-A 61-minute run without a break passed on 2026-12-23. Earlier runs ended after 41 and 46 minutes because the computer went to sleep; no record was lost. Results: [TEST_REPORT](TEST_REPORT.md). Each requirement: [REQUIREMENTS_TRACEABILITY_MATRIX](REQUIREMENTS_TRACEABILITY_MATRIX.md).
+Records are readable on GitHub while Claude Code is still working: in a 63-minute run all 3,352 events arrived, normally within 48 seconds. The previous version also passed a 61-minute run. Earlier runs ended after 41 and 46 minutes because the computer went to sleep; no record was lost. Results: [TEST_REPORT](TEST_REPORT.md). Each requirement: [REQUIREMENTS_TRACEABILITY_MATRIX](REQUIREMENTS_TRACEABILITY_MATRIX.md).
 
 ## What changed
 

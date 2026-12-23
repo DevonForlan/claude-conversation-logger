@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22 and 23, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (32 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22 and 23, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (33 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |
@@ -45,8 +45,9 @@
 | 31b | Worker killed for 15 s | PASS | 67 events, longest 47 s, 0 lost |
 | 31c | GitHub unreachable for 30 s (simulated) | PASS | 0 lost, longest 77 s including the outage. First try took 119 s; retries were made faster |
 | 31d | Three rounds in one session, 9,000 lines, two more sessions | PASS | Longest 52 s; all 9,000 lines found in a fresh clone |
-| 31e | 60 minutes of continuous events with the installed version | @SOAK@ |
+| 31e | 60 minutes of continuous events with the installed version | PASS | Second attempt, 12:22 to 13:25: 63 minutes, 64 checks, largest gap 73 s, never a file behind or failing ([STABILITY_60MIN_B.csv](STABILITY_60MIN_B.csv)). 3,352 of 3,352 events on GitHub, no duplicates, 204 of 204 files identical. Event to commit: median 19 s, longest 35 s. Event to readable, three samples: median 28 s, 95% within 41 s, longest 48 s. The first attempt (11:16) failed: one of the sessions was held completely, 215 of 2,063 events, see 33 |
 | 32 | Running command and background task shown as running | PASS | Failed first: a background task was shown as "no call running". Fixed and repeated |
+| 33 | A random call id must not count as a restricted name | PASS | Found by the first 60-minute run. After the fix the 215 missing events arrived; real mentions still hold the session (test_random_call_id_is_not_a_mention) |
 
 Tests 31 used real sessions and real GitHub, measured by `tools/latency.py`. Direct links to every record, with event, disk, commit and read-back time: [live-sync-test-records.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/live-sync-test-records.md).
 

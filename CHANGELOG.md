@@ -5,6 +5,8 @@
 - New `LIVE.md` per project; progress pages show running calls, background tasks and the time of their last output.
 - The delay from event to readable on GitHub is measured for every entry. New `tools/latency.py` measures it from outside.
 - The status index says why a session has no full record on GitHub.
+- Fixed: a session was held if a random call id contained a short restricted name by chance. Only ids in the exact format of the API are skipped.
+- Fixed: a background task that was still running was shown as "no call running"; a session without content was shown as held.
 - An outage is retried every 30 s instead of with growing waits.
 - Progress pages show dependencies, blocked and next tasks, the phase if given, and failed tool calls.
 - The worker writes one line of health data per cycle to `status/metrics.csv`.
