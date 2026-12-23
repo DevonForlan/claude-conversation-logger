@@ -67,11 +67,16 @@ class Base(unittest.TestCase):
         self.env = {**os.environ, "CC_ARCHIVE_ROOT": str(self.root), "CC_ARCHIVE_SRC": str(self.src), "CC_ARCHIVE_TASKS": str(t / "tasks"), "PYTHONUTF8": "1",
                     "CC_ARCHIVE_SETTINGS": str(t / "settings.json"), "CC_ARCHIVE_INTERVAL": "0.2",
                     "CC_ARCHIVE_GH": str(self.gh / "gh.py"), "FAKE_GH_DIR": str(self.gh)}
-        self.procs = []
+        self.procs, self.detached = [], False
 
     def tearDown(self):
         for p in self.procs:
             p.kill(); p.wait()
+        if self.detached:                                 # started by the watchdog, so not a child of this test
+            beat = lambda: json.loads((self.root / "heartbeat.json").read_text())["pid"]
+            for _ in range(100):
+                if beat() not in [p.pid for p in self.procs]: subprocess.run(["taskkill", "/F", "/T", "/PID", str(beat())], capture_output=True); break
+                time.sleep(0.1)
         self.tmp.cleanup()
 
     def mode(self, m): (self.gh / "mode").write_text(m)
@@ -164,10 +169,9 @@ class Archive(Base):
         self.start().wait(10)                                        # a second worker leaves at once
         self.assertIsNone(p.poll())
         p.kill(); p.wait(); self.put("p/s.jsonl", prompt("b"))
-        self.assertTrue(json.loads(self.run_("watchdog").stdout)["restarted"])
+        self.detached = True; self.assertTrue(json.loads(self.run_("watchdog").stdout)["restarted"])
         self.wait(lambda: b'"b"' in self.raw("p/s.jsonl"))
-        pid = json.loads((self.root / "heartbeat.json").read_text())["pid"]
-        self.assertNotEqual(pid, p.pid); subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
+        self.wait(lambda: json.loads((self.root / "heartbeat.json").read_text())["pid"] != p.pid)
         self.assertIn("worker_restarted", [e["recovery_status"] for e in self.errors()])
 
     def test_crash_between_write_and_checkpoint(self):
