@@ -1,6 +1,6 @@
 # Requirements traceability matrix
 
-2026-12-22. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), NOT_TESTED or BLOCKED.
+2026-12-23. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), PARTIAL (tested in part, the rest is named), NOT_TESTED or BLOCKED.
 
 45 requirements: 34 VERIFIED, 7 NOT_TESTED, 4 BLOCKED.
 
@@ -24,7 +24,7 @@
 | R09 | Session resumed, restarted or killed | IMPLEMENTED | VERIFIED | TEST_REPORT 15, 16 | - | - |
 | R10 | New projects need no setup | IMPLEMENTED | VERIFIED | TEST_REPORT 23 | - | - |
 | R11 | History backfilled without loss | IMPLEMENTED | VERIFIED | TEST_REPORT 18 | - | - |
-| R12 | Dependencies between tasks | PARTIALLY_IMPLEMENTED | NOT_TESTED | Kept in the raw tool calls, not shown on the progress page | Show them on the progress page | - |
+| R12 | Dependencies between tasks | IMPLEMENTED | VERIFIED | TEST_REPORT 29 | - | - |
 
 ## 3. Terminal capture
 
@@ -35,7 +35,7 @@
 | R15 | Large output, stderr, screen updates, Chinese input | IMPLEMENTED | VERIFIED | TEST_REPORT 24c | - | - |
 | R16 | Long command, background task and subagent on screen | IMPLEMENTED | VERIFIED | TEST_REPORT 24d | - | - |
 | R17 | Window closed or process killed | IMPLEMENTED | VERIFIED | TEST_REPORT 24b, 24d | - | - |
-| R18 | VS Code terminal | IMPLEMENTED | NOT_TESTED | Loads the same PowerShell profile; no recorded session was started from VS Code | Open a new VS Code terminal and start claude once | - |
+| R18 | VS Code terminal | IMPLEMENTED | PARTIAL | TEST_REPORT 24e: same start command, reproduced outside VS Code | Open a new VS Code terminal and start claude once | - |
 | R19 | Every line of long tool output on screen | NOT_IMPLEMENTED | BLOCKED | - | - | Claude Code folds long output on screen; the transcript archive has the full text |
 | R20 | Recording a window that is already open | NOT_IMPLEMENTED | BLOCKED | - | - | Not supported by Windows or Claude Code; the transcript is still archived |
 
@@ -58,7 +58,7 @@
 | R28 | Counted as synced only after the remote bytes match | IMPLEMENTED | VERIFIED | TEST_REPORT 21 | - | - |
 | R29 | Several sessions and projects do not overwrite each other | IMPLEMENTED | VERIFIED | TEST_REPORT 26d | - | - |
 | R30 | Anonymous status of every session | IMPLEMENTED | VERIFIED | TEST_REPORT 23 | - | - |
-| R31 | ChatGPT can read the test records | IMPLEMENTED | NOT_TESTED | Files are on GitHub and readable through its API | Ask ChatGPT to open the test folder | Needs the ChatGPT account and its GitHub connection |
+| R31 | ChatGPT can read the test records | IMPLEMENTED | PARTIAL | The request of 2026-12-23 states that ChatGPT has read them; not observed here | Ask ChatGPT to quote a line of a test record | - |
 
 ## 6. Data protection
 
@@ -77,14 +77,14 @@
 | R37 | 60 minutes without a break | IMPLEMENTED | NOT_TESTED | STABILITY.csv, TEST_REPORT 27 | 41 and 46 minutes reached before the computer went to sleep; repeat when enough memory is free | - |
 | R38 | Recovery after network, login and push failures | IMPLEMENTED | VERIFIED | TEST_REPORT 26 | - | - |
 | R39 | Resumes after being idle or asleep | IMPLEMENTED | VERIFIED | TEST_REPORT 28 | - | - |
-| R40 | Starts after signing in to Windows | IMPLEMENTED | NOT_TESTED | Logon trigger registered; the watchdog also starts it within 5 minutes | Sign out and in once, then run health | Would close the work in progress |
+| R40 | Starts after signing in to Windows | IMPLEMENTED | PARTIAL | Logon trigger registered; start by the same task and by the watchdog tested; the sign-in itself not | Sign out and in once, then run health | Would close the work in progress |
 
 ## 8. Progress index
 
 | ID | Requirement | Implementation | Test | Evidence | Remaining work | Blocker |
 | --- | --- | --- | --- | --- | --- | --- |
 | R41 | Start, current task, percentage, completed, running and pending tasks, last activity | IMPLEMENTED | VERIFIED | progress.md in the test records | - | - |
-| R42 | Failed tasks, blockers, phase, next actions | PARTIALLY_IMPLEMENTED | NOT_TESTED | Visible in the latest reply on the progress page | - | Claude Code does not store these as separate fields |
+| R42 | Failed calls, blocked tasks, phase, next actions | IMPLEMENTED | VERIFIED | TEST_REPORT 29 | Phase appears only if the task list contains one | - |
 
 ## 9. Documents and paused work
 
@@ -92,4 +92,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R43 | Requested documents | IMPLEMENTED | VERIFIED | This repository | - | - |
 | R44 | Restricted diagnostics task: local record and anonymous status | IMPLEMENTED | VERIFIED | TEST_REPORT 22 | - | - |
-| R45 | Restricted diagnostics task: anonymised progress document on GitHub | IMPLEMENTED | BLOCKED | Prepared in the local review folder | - | Paused by the owner; needs review and approval |
+| R45 | Restricted diagnostics task: anonymised progress document on GitHub | IMPLEMENTED | VERIFIED | cc-status/progress in the private repository, requested by the owner | - | - |
+| R46 | Remote conflict: two writers at once | IMPLEMENTED | VERIFIED | TEST_REPORT 26d: 2 real HTTP 409 answers, both recovered | - | - |
+| R47 | Health is measured continuously | IMPLEMENTED | VERIFIED | status/metrics.csv, one line per cycle | - | - |
+| R48 | An update replaces every running worker | IMPLEMENTED | VERIFIED | TEST_REPORT 30 | - | - |

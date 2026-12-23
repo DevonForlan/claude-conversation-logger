@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (27 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22 and 23, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (29 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |
@@ -31,13 +31,16 @@
 | 24b | Windows Terminal, window closed abruptly | PASS | Live; recorded up to the close, text version made by the worker |
 | 24c | Heavy output, stderr, screen updates, Chinese input | PASS | Synthetic program: 60,000 of 60,000 lines |
 | 24d | 20 s command, stderr, background task, subagent; killed during a command | PASS | Live |
+| 24e | VS Code terminal | PARTIAL | Its exact start command, environment and profile were reproduced in a hidden terminal and recorded; not opened inside VS Code |
 | 25 | Automatic sync of complete records | PASS | Real GitHub, synthetic project: [conversation](https://github.com/DevonForlan/claude-conversation-logs/commit/f05daf50970edb30c14d08a409e9615cd89bd68e), [12,000 lines of output](https://github.com/DevonForlan/claude-conversation-logs/commit/d751e8a921d956284ad6221d7ce581860efeb782), [subagent](https://github.com/DevonForlan/claude-conversation-logs/commit/fdfbd856b7efc3025d4fb926810dacccfc9103c5), [background task](https://github.com/DevonForlan/claude-conversation-logs/commit/e28435a540de9ca741c749b4825eb716df6220e6), [tasks](https://github.com/DevonForlan/claude-conversation-logs/commit/0a2c932ae471e6446d1ab206afd2721cab76ff64) |
 | 26a | Network down, then back | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/b01a3016b8189c0c778c09bf9d698e31c3c9e0ee) |
 | 26b | Login fails, then works | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/2c4a162ac939ac8be53f570e6e866e4d2aaf5e20) |
 | 26c | Push rejected, then accepted, same worker process | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/44ceb6f0994635cea3b35278f6307e4a59eba4d3) |
-| 26d | 6 sessions in 3 projects, worker killed after 2 of 12 uploads | PASS | Real GitHub: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/dda4e54c2d2b1f3ce96f3acce8fd1c7d00eb3647) |
+| 26d | 6 sessions in 3 projects, worker killed after 2 of 12 uploads | PASS | Real GitHub, including 2 real write conflicts (HTTP 409) that were retried: [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/dda4e54c2d2b1f3ce96f3acce8fd1c7d00eb3647) |
 | 27 | 60 minutes without a break | NOT PASSED YET | Two runs, 41 and 46 minutes, then the computer went to sleep (idle; lid closed). Nothing failed to upload. At most 2 files were behind, while a deliberately killed worker was down for 4 minutes; 0 missing at the end. All 4,600 lines of the 5 sessions in run 2 were found in a fresh clone. CPU 1.6 % on average, memory 10-37 MB. A third run was stopped after one minute because the computer was low on memory; it has to be repeated. Data: [STABILITY.csv](STABILITY.csv) |
 | 28 | Idle and sleep | PASS | Live: sessions after 15 and 25 idle minutes were synced; after 35 minutes asleep the next [commit](https://github.com/DevonForlan/claude-conversation-logs/commit/f2661961a769) came 6 s after waking |
+| 29 | Progress page: dependencies, blocked and next tasks, failed calls | PASS | Isolated and live, @DEP@ |
+| 30 | Update while a worker restarted by the watchdog is running | PASS | Failed first: the old version kept running. Fixed in `deploy.ps1`, which now waits for the new worker |
 
 In test 26 every record was on GitHub exactly once afterwards and every file was identical. The first live run found three faults that the simulation had missed; they are in the changelog.
 

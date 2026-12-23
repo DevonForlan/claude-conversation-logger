@@ -18,6 +18,7 @@ outbox/pending -> a person approves -> outbox/approved -> worker -> GitHub -> re
 - **Uploads** use the GitHub contents API, one file per commit. GitHub rejects a write based on an old version, and the worker retries with the current one. A file counts as synced only after the remote bytes match. Approval is tied to the file's SHA-256.
 
 - **Session records** are split at 600 KB, because GitHub cannot return files over 1 MB. Finished parts never change, so only the last part and `progress.md` are uploaded again. Restricted names are searched before masking, so a mask cannot hide one.
+- **Measurements**: every cycle adds one line to `status/metrics.csv`. A gap means the computer or the worker was not running.
 - **The status index** covers every project without setup. It is rebuilt from counters, uploaded at most every 10 minutes and only when something changed. `status/SESSION_INDEX.md` shows locally which code is which session.
 
 ## What each layer records

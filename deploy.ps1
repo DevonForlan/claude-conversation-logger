@@ -3,6 +3,7 @@
 param([string]$Python, [switch]$RecordByDefault)
 if (-not $Python) { $Python = & python -c "import sys, os; print(os.path.join(sys.base_prefix, 'python.exe'))" }   # never a project's venv
 $ErrorActionPreference = 'Stop'
+$began = Get-Date
 $root = Join-Path $env:USERPROFILE '.claude\cc-archive'
 $bin  = Join-Path $root 'bin'
 $hook = Join-Path $env:USERPROFILE '.claude\hooks\claude-conversation-logger.js'
@@ -10,6 +11,9 @@ New-Item -ItemType Directory -Force $bin, (Join-Path $root 'outbox\pending') | O
 
 $worker = Join-Path $bin 'cc_archive.py'
 if (Get-ScheduledTask -TaskName ClaudeArchiveWorker -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName ClaudeArchiveWorker }
+# A worker restarted by the watchdog does not belong to the scheduled task and would keep running the old version.
+Get-CimInstance Win32_Process -Filter "Name like 'python%'" | Where-Object { $_.CommandLine -match ([regex]::Escape($worker) + '"?\s+worker') } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Copy-Item (Join-Path $PSScriptRoot 'cc_archive.py') $worker -Force
 Copy-Item (Join-Path $PSScriptRoot 'cc_term_record.py'), (Join-Path $PSScriptRoot 'claude-record.ps1') $bin -Force
 if (Test-Path $hook) { Copy-Item $hook "$hook.bak" -Force }
@@ -48,4 +52,12 @@ if ($RecordByDefault) {
     Add-Content $PROFILE "if (Test-Path `"`$env:USERPROFILE\.claude\cc-archive\bin\claude-record.ps1`") { . `"`$env:USERPROFILE\.claude\cc-archive\bin\claude-record.ps1`" }  # claude-conversation-logger"
   }
 }
-'installed'
+$beat = Join-Path $root 'heartbeat.json'
+$deadline = (Get-Date).AddSeconds(90)
+do {
+  Start-Sleep 2
+  $id = if (Test-Path $beat) { (Get-Content $beat -Raw | ConvertFrom-Json).pid }
+  $new = Get-CimInstance Win32_Process -Filter "ProcessId = $([int]$id)" | Where-Object { $_.CommandLine -match 'cc_archive\.py' -and $_.CreationDate -gt $began }
+} until ($new -or (Get-Date) -gt $deadline)
+if (-not $new) { throw 'the new worker did not report within 90 seconds; run: cc_archive.py health' }
+"installed, worker $id is running"

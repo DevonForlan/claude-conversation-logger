@@ -19,5 +19,5 @@ The stability run has not reached 60 minutes without a break yet: the computer w
 - Windows already open cannot be recorded afterwards. From cmd or Git Bash, start `claude-rec`.
 - Screen recordings and hidden model reasoning are never uploaded.
 - Masking finds known patterns only.
-- Failed tasks, blockers and next actions appear only as text, because Claude Code does not store them as fields.
-- Not tested: start after signing in to Windows, a real usage limit, recording inside VS Code, reading through ChatGPT.
+- Phase, blockers and next actions come from the task list of the session. Without a task list they are empty.
+- Not tested: signing in to Windows, a real usage limit. Partly tested: recording inside VS Code, reading through ChatGPT.

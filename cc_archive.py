@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-FORMAT = 4                                                # raise when counting or staging rules change: everything is recomputed
+FORMAT = 6                                                # raise when counting or staging rules change: everything is recomputed
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 60)
 STALE_S = max(180.0, INTERVAL * 3)
@@ -232,6 +232,8 @@ def index(c, sid, project, entries):
                 s["subagents"] += b.get("name") in ("Agent", "Task")
                 if b.get("name") == "TodoWrite":
                     tasks = {str(n): t.get("status", "") for n, t in enumerate(i.get("todos") or [])}
+                elif b.get("name") == "TaskCreate":
+                    tasks[str(len(tasks) + 1)] = "pending"
                 elif b.get("name") == "TaskUpdate" and i.get("taskId") and i.get("status"):
                     tasks[str(i["taskId"])] = i["status"]
     s["tasks"] = json.dumps(tasks)
@@ -481,7 +483,7 @@ def session_row(s):
         last = dt.datetime.fromisoformat(s["last"].replace("Z", "+00:00")).timestamp()
     except ValueError:
         last = 0
-    t = list(json.loads(s["tasks"]).values())
+    t = [x for x in json.loads(s["tasks"]).values() if x != "deleted"]
     n = lambda k: int(s[k] or 0)
     return last, [dt.datetime.fromtimestamp(last, dt.timezone.utc).strftime("%Y-%m-%d %H:%M") if last else "",
                   "active" if time.time() - last < ACTIVE_S else "idle", n("prompts"), n("tools"), n("tool_errors"),
@@ -613,8 +615,9 @@ def _parts(name, text):
 
 
 def _progress(s, entries, files):
-    """Task list, counts and the latest messages of one session on one page."""
-    tasks, status, last = [], {}, {}
+    """Task list, counts, failed calls and the latest messages of one session on one page. Nothing here is estimated."""
+    tasks, last, calls, failed = {}, {}, {}, []
+    new = lambda text, state="pending": {"text": text, "state": state, "after": set(), "phase": ""}
     for e in entries:
         if e.get("type") not in ("user", "assistant"):
             continue
@@ -624,30 +627,51 @@ def _progress(s, entries, files):
         for b in content if isinstance(content, list) else []:
             if b.get("type") == "text" and not e.get("isMeta"):
                 last[e.get("type")] = b.get("text", "")
+            elif b.get("type") == "tool_result" and b.get("is_error"):
+                why = next((x.strip() for x in _text(b.get("content")).splitlines() if x.strip()), "")
+                failed.append(f"- {(e.get('timestamp') or '')[:16].replace('T', ' ')} {calls.get(b.get('tool_use_id'), 'tool')}: {why[:200]}")
             elif b.get("type") == "tool_use":
-                i = b.get("input") or {}
-                if b.get("name") == "TodoWrite":
-                    tasks = [x.get("content", "") for x in i.get("todos") or []]
-                    status = {str(n): x.get("status") for n, x in enumerate(i.get("todos") or [], 1)}
-                elif b.get("name") == "TaskCreate":
-                    tasks.append(i.get("subject", ""))
-                elif b.get("name") == "TaskUpdate" and i.get("status"):
-                    status[str(i.get("taskId"))] = i["status"]
+                i, name = b.get("input") or {}, b.get("name")
+                calls[b.get("id")] = name
+                if name == "TodoWrite":
+                    tasks = {str(n): new(x.get("content", ""), x.get("status", "pending")) for n, x in enumerate(i.get("todos") or [], 1)}
+                elif name == "TaskCreate":
+                    n = str(len(tasks) + 1)
+                    tasks[n] = new(i.get("subject", ""))
+                    tasks[n]["phase"] = str((i.get("metadata") or {}).get("phase", ""))
+                elif name == "TaskUpdate" and i.get("taskId"):
+                    n = str(i["taskId"])
+                    t = tasks.setdefault(n, new(f"task {n}"))
+                    t["state"], t["text"] = i.get("status") or t["state"], i.get("subject") or t["text"]
+                    t["phase"] = str((i.get("metadata") or {}).get("phase", t["phase"]))
+                    t["after"] |= {str(x) for x in i.get("addBlockedBy") or []}
+                    for x in i.get("addBlocks") or []:
+                        tasks.setdefault(str(x), new(f"task {x}"))["after"].add(n)
+    tasks = {n: t for n, t in tasks.items() if t["state"] != "deleted"}
     short = lambda x: x if len(x) <= 20_000 else x[:20_000] + "\n\n(continues in the session files below)"
     _, cells = session_row(s)
     cells.pop(1)                                          # "active" depends on the clock, not on the record
     head = [k.strip() for k in COLS.split("|") if k.strip() != "State"]
-    state = lambda n: status.get(str(n), "pending")
-    names = lambda want: [t for n, t in enumerate(tasks, 1) if state(n) == want]
-    done = len(names("completed"))
-    return "\n".join(["# Progress", "", *[f"- {k}: {v}" for k, v in zip(head, cells)],
-                      f"- Session start (UTC): {s['started'][:16].replace('T', ' ')}",
-                      *([f"- Current task: {'; '.join(names('in_progress')) or 'none marked as running'}",
-                         f"- Tasks: {done} completed, {len(names('in_progress'))} running, {len(names('pending'))} pending"] if tasks else []),
-                      f"- Progress: {f'{done} of {len(tasks)} tasks ({round(100 * done / len(tasks))}%)' if tasks else 'no task list in this session'}",
-                      "", "## Tasks", "", *[f"- [{'x' if state(n) == 'completed' else ' '}] {t} ({state(n)})"
-                                            for n, t in enumerate(tasks, 1)],
-                      "", "## Latest prompt", "", short(last.get("user", "")), "", "## Latest reply", "", short(last.get("assistant", "")), "",
+    waits = lambda t: [x for x in sorted(t["after"]) if x in tasks and tasks[x]["state"] != "completed"]
+    by = lambda want: [t for t in tasks.values() if t["state"] == want]
+    done, running, pending = by("completed"), by("in_progress"), by("pending")
+    blocked = [f"{t['text']} (waits for: {', '.join(tasks[x]['text'] for x in waits(t))})" for t in pending if waits(t)]
+    text = lambda items: "; ".join(items) or "none"
+    lines = ["# Progress", "", *[f"- {k}: {v}" for k, v in zip(head, cells)], f"- Session start (UTC): {s['started'][:16].replace('T', ' ')}"]
+    if tasks:
+        phases = dict.fromkeys(t["phase"] for t in running if t["phase"])
+        lines += [f"- Current phase: {text(phases) if phases else 'not given in the task list'}", f"- Current task: {text([t['text'] for t in running])}",
+                  f"- Tasks: {len(done)} completed, {len(running)} running, {len(pending)} pending",
+                  f"- Progress: {len(done)} of {len(tasks)} tasks ({round(100 * len(done) / len(tasks))}%)",
+                  f"- Blocked: {text(blocked)}", f"- Next: {text([t['text'] for t in pending if not waits(t)])}"]
+    else:
+        lines.append("- Progress: no task list in this session")
+    lines += ["", "## Tasks", ""]
+    for n, t in tasks.items():
+        after = f"; after {', '.join('#' + x for x in sorted(t['after']))}" if t["after"] else ""
+        lines.append(f"- [{'x' if t['state'] == 'completed' else ' '}] #{n} {t['text']} ({t['state']}{after})")
+    lines += ["", "## Failed tool calls", "", *(failed[-20:] or ["none"])]
+    return "\n".join([*lines, "", "## Latest prompt", "", short(last.get("user", "")), "", "## Latest reply", "", short(last.get("assistant", "")), "",
                       "## Files", "", *[f"- {f}" for f in files], ""])
 
 
@@ -841,13 +865,45 @@ def write_status(c):
     return h
 
 
+METRICS = "at,worker_pid,cycle_s,files,behind,bad_copies,queued,uploaded,held,failing,errors_logged,cpu_s,memory_mb,latest_commit"
+
+
+def memory_mb():
+    """Working set of this process."""
+    if os.name != "nt":
+        return ""
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("faults", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in "peak ws a b c d e f".split()]
+    m = Counters(cb=ctypes.sizeof(Counters))
+    ok = ctypes.WinDLL("psapi").GetProcessMemoryInfo(wintypes.HANDLE(-1), ctypes.byref(m), m.cb)
+    return round(m.ws / 1e6, 1) if ok else ""
+
+
+def write_metrics(c, h, seconds):
+    """One line per cycle. A gap between two lines means that the worker or the computer was not running."""
+    p, log = STATUS / "metrics.csv", ROOT / "errors.jsonl"
+    if p.exists() and p.stat().st_size > 5_000_000:
+        os.replace(p, p.with_name("metrics.old.csv"))
+    last = c.execute("SELECT commit_sha FROM (SELECT commit_sha, verified_at FROM detail UNION ALL SELECT commit_sha, verified_at FROM outbox) "
+                     "WHERE commit_sha<>'' ORDER BY verified_at DESC LIMIT 1").fetchone()
+    row = [h["at"], os.getpid(), round(seconds, 1), h["files"], len(h["not_archived"]), len(h["bad_copies"]), h["detail"]["queued"], h["detail"]["uploaded"],
+           h["detail"]["held_sessions"], len(h["retrying"]), len(log.read_bytes().splitlines()) if log.exists() else 0,
+           round(time.process_time(), 1), memory_mb(), last[0][:12] if last else ""]
+    with open(p, "a", encoding="utf-8", newline="\n") as f:
+        f.write(("" if f.tell() else METRICS + "\n") + ",".join(map(str, row)) + "\n")
+
+
 def cycle(c):
+    t0 = time.time()
     reindex(c)
     changed, errors = scan(c)
     finish_recordings(c)
     sync(c)
     write_atomic(BEAT, json.dumps({"t": time.time(), "pid": os.getpid(), "at": now(), "changed": changed, "errors": errors}))
-    write_status(c)
+    write_metrics(c, write_status(c), time.time() - t0)
     return changed, errors
 
 

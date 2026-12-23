@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-23
+- Progress pages show dependencies, blocked and next tasks, the phase if given, and failed tool calls.
+- The worker writes one line of health data per cycle to `status/metrics.csv`.
+- Fixed: `deploy.ps1` left an old worker running if the watchdog had started it. It now also waits until the new worker reports.
+
 ## 2026-12-22
 - Added the archive worker, watchdog, health check, session index and reviewed outbox.
 - Added an automatic, anonymous session status index.

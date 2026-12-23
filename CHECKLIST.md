@@ -19,9 +19,9 @@ Done and tested:
 Open:
 
 - [ ] Automatic start after signing in to Windows: configured, needs one sign-out
-- [ ] Screen recording in a new VS Code terminal: configured, not tried
-- [ ] ChatGPT opens the test records: needs the owner's ChatGPT account
+- [ ] Screen recording inside VS Code: works with its start command, not tried in VS Code itself
+- [ ] ChatGPT quotes a test record: reported by the owner, no evidence kept yet
 - [ ] Automatic sync of real projects: needs authorization under company policy
-- [ ] Restricted diagnostics task: paused by the owner
+- [x] Restricted diagnostics task: anonymised progress page on GitHub
 
 Every requirement with its evidence: [REQUIREMENTS_TRACEABILITY_MATRIX](REQUIREMENTS_TRACEABILITY_MATRIX.md)

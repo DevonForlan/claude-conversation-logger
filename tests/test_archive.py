@@ -254,7 +254,7 @@ class Detail(Base):
         self.run_("once"); st = self.store(); t = self.text()
         for m in ("PROMPT-1", "REPLY-1", "CMD-1", "ERR-1", big): self.assertIn(m, t)
         rest = "".join(v[0] for v in st.values())
-        for m in ("SUBAGENT-1", "BACKGROUND-1", "1 of 2 tasks (50%)", "1 completed, 0 running, 1 pending", "Session start (UTC): 20", "- [x] TASK-A", "- [ ] TASK-B"): self.assertIn(m, rest)
+        for m in ("SUBAGENT-1", "BACKGROUND-1", "1 of 2 tasks (50%)", "1 completed, 0 running, 1 pending", "Session start (UTC): 20", "- [x] #1 TASK-A", "- [ ] #2 TASK-B"): self.assertIn(m, rest)
         self.run_("once"); self.assertEqual(self.store(), st)                       # no duplicate uploads
         self.put(S + ".jsonl", prompt("PROMPT-2")); self.run_("once"); new = self.store()
         changed = [k for k in new if new[k] != st.get(k)]; self.assertIn("PROMPT-2", self.text())
@@ -296,7 +296,26 @@ class Detail(Base):
         call = {"content": [{"type": "tool_use", "id": "a", "name": "TaskCreate", "input": {"subject": "ONLY-TASK"}}]}
         self.put("C--demo-project-a/s1.jsonl", prompt("x") + line("assistant", message=call) + json.dumps({"type": "api-request-blob", "message": {"role": "assistant", **call}}) + "\n")
         self.run_("once"); p = next(v[0] for k, v in self.store().items() if k.endswith("progress.md"))
-        self.assertEqual(p.count("ONLY-TASK"), 1); self.assertIn("- Tools: 1\n", p)
+        self.assertIn("] #1 ONLY-TASK", p); self.assertNotIn("#2", p); self.assertIn("- Tools: 1\n", p)
+
+    def test_progress_page_shows_dependencies_blockers_failures_and_next(self):
+        use = lambda n, name, **i: line("assistant", message={"content": [{"type": "tool_use", "id": n, "name": name, "input": i}]})
+        self.put("C--demo-project-a/s1.jsonl", prompt("x") + use("1", "TaskCreate", subject="ONE", metadata={"phase": "PHASE-1"}) + use("2", "TaskCreate", subject="TWO")
+                 + use("3", "TaskCreate", subject="THREE") + use("4", "TaskCreate", subject="GONE") + use("5", "TaskUpdate", taskId="1", status="in_progress")
+                 + use("6", "TaskUpdate", taskId="2", addBlockedBy=["1"]) + use("7", "TaskUpdate", taskId="4", status="deleted") + use("8", "Bash", command="x")
+                 + line("user", message={"content": [{"type": "tool_result", "tool_use_id": "8", "is_error": True, "content": "Exit code 7\nboom"}]}))
+        page = lambda: next(v[0] for k, v in self.store().items() if k.endswith("progress.md"))
+        self.run_("once"); p = page()
+        for m in ("Current phase: PHASE-1", "Current task: ONE", "0 completed, 1 running, 2 pending", "Tasks done: 0/3\n", "Blocked: TWO (waits for: ONE)", "Next: THREE\n", "#2 TWO (pending; after #1)", "Bash: Exit code 7"): self.assertIn(m, p)
+        self.assertNotIn("GONE", p)
+        self.put("C--demo-project-a/s1.jsonl", use("9", "TaskUpdate", taskId="1", status="completed")); self.run_("once"); p = page()
+        for m in ("Blocked: none", "Next: TWO; THREE\n", "1 of 3 tasks (33%)"): self.assertIn(m, p)
+
+    def test_every_cycle_is_measured(self):
+        self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")
+        rows = [x.split(",") for x in (self.root / "status/metrics.csv").read_text().splitlines()]
+        self.assertEqual(len(rows), 3); self.assertTrue(all(len(x) == len(rows[0]) for x in rows)); self.assertGreater(float(rows[2][rows[0].index("memory_mb")]), 1)
+        self.assertEqual(rows[2][rows[0].index("uploaded")], "2")
 
     def test_background_output_is_archived_while_it_grows(self):
         self.put("C--demo-project-a/s1.jsonl", prompt("x")); o = Path(self.env["CC_ARCHIVE_TASKS"]) / "h/s1/tasks/b1.output"; o.parent.mkdir(parents=True)
