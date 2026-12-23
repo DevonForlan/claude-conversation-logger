@@ -2,7 +2,7 @@
 
 2026-12-23. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), PARTIAL (tested in part, the rest is named), NOT_TESTED or BLOCKED.
 
-52 requirements: 45 VERIFIED, 3 PARTIAL, 1 NOT_TESTED, 3 BLOCKED.
+52 requirements: 47 VERIFIED, 2 PARTIAL, 0 NOT_TESTED, 3 BLOCKED.
 
 ## 1. Root cause and compatibility
 
@@ -20,7 +20,7 @@
 | R05 | Background tasks, including raw output Claude never read | IMPLEMENTED | VERIFIED | TEST_REPORT 07; test_background_output_is_archived_while_it_grows | Output deleted within 15 s of being written can be missed; the result is still in the transcript | - |
 | R06 | Subagents | IMPLEMENTED | VERIFIED | TEST_REPORT 08 | - | - |
 | R07 | Task list and task state | IMPLEMENTED | VERIFIED | TEST_REPORT 25 | - | - |
-| R08 | Compaction, API errors and usage limits | IMPLEMENTED | NOT_TESTED | Counted from the transcript; a real usage limit was not provoked | Watch for the first real case | - |
+| R08 | Compaction, API errors and usage limits | IMPLEMENTED | VERIFIED | Real cases in the local records: 60 usage limit errors, 5 other API errors, 25 compactions, all archived. TEST_REPORT 35 | - | - |
 | R09 | Session resumed, restarted or killed | IMPLEMENTED | VERIFIED | TEST_REPORT 15, 16 | - | - |
 | R10 | New projects need no setup | IMPLEMENTED | VERIFIED | TEST_REPORT 23 | - | - |
 | R11 | History backfilled without loss | IMPLEMENTED | VERIFIED | TEST_REPORT 18 | - | - |
@@ -58,7 +58,7 @@
 | R28 | Counted as synced only after the remote bytes match | IMPLEMENTED | VERIFIED | TEST_REPORT 21 | - | - |
 | R29 | Several sessions and projects do not overwrite each other | IMPLEMENTED | VERIFIED | TEST_REPORT 26d | - | - |
 | R30 | Anonymous status of every session | IMPLEMENTED | VERIFIED | TEST_REPORT 23 | - | - |
-| R31 | ChatGPT can read the test records | IMPLEMENTED | PARTIAL | The request of 2026-12-23 states that ChatGPT has read them; not observed here | Ask ChatGPT to quote a line of a test record | - |
+| R31 | ChatGPT can read the test records | IMPLEMENTED | VERIFIED | Owner's report of 2026-12-23: ChatGPT quoted LAT-T7L-1 to LAT-T7L-3 from [this record](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/be2740/output-b8w74je8i-0001.md); the lines match the file. TEST_REPORT 34 | - | - |
 
 ## 6. Data protection
 

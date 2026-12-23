@@ -48,8 +48,14 @@
 | 31e | 60 minutes of continuous events with the installed version | PASS | Second attempt, 12:22 to 13:25: 63 minutes, 64 checks, largest gap 73 s, never a file behind or failing ([STABILITY_60MIN_B.csv](STABILITY_60MIN_B.csv)). 3,352 of 3,352 events on GitHub, no duplicates, 204 of 204 files identical. Event to commit: median 19 s, longest 35 s. Event to readable, three samples: median 28 s, 95% within 41 s, longest 48 s. The first attempt (11:16) failed: one of the sessions was held completely, 215 of 2,063 events, see 33 |
 | 32 | Running command and background task shown as running | PASS | Failed first: a background task was shown as "no call running". Fixed and repeated |
 | 33 | A random call id must not count as a restricted name | PASS | Found by the first 60-minute run. After the fix the 215 missing events arrived; real mentions still hold the session (test_random_call_id_is_not_a_mention) |
+| 34 | ChatGPT reads a record on GitHub | PASS | Reported by the owner on 2026-12-23: ChatGPT opened [output-b8w74je8i-0001.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/be2740/output-b8w74je8i-0001.md) and quoted LAT-T7L-1, LAT-T7L-2 and LAT-T7L-3. Compared with the file on GitHub (blob aed664c6266f): identical |
+| 35 | Real usage limits, API errors and compactions | PASS | Checked in the existing local records, nothing provoked: 60 of 60 usage limit errors, 5 of 5 other API errors and 25 of 25 compactions are in the archive with the same bytes and appear in the readable copy |
+| 36a | Final version: worker killed for 15 s | PASS | Real GitHub, 67 measurements of 37 events, 0 lost, median 28 s, 95% within 55 s, longest 61 s |
+| 36b | Final version: GitHub unreachable for 30 s (simulated) | PASS | Same events, 0 lost, median 38 s, 95% within 68 s, longest 74 s including the outage |
+| 36c | Final version: installed worker killed, restarted by the scheduled watchdog | PASS | New worker reported 30 s after the kill, which was 24 s before the next watchdog run. In the worst case it takes 5 minutes. Health OK afterwards |
+| 37 | Tests leave no worker behind | PASS | Failed first: with the Python of a virtual environment one test worker kept running (temporary data only). Fixed in the test; 6 repeats with two Pythons and the full suite left none |
 
-Tests 31 used real sessions and real GitHub, measured by `tools/latency.py`. Direct links to every record, with event, disk, commit and read-back time: [live-sync-test-records.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/live-sync-test-records.md).
+Tests 31, 36a and 36b used real sessions and real GitHub, measured by `tools/latency.py`. Direct links to every record, with event, disk, commit and read-back time: [live-sync-test-records.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/live-sync-test-records.md).
 
 In test 26 every record was on GitHub exactly once afterwards and every file was identical. The first live run found three faults that the simulation had missed; they are in the changelog.
 
