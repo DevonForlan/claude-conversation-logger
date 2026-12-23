@@ -67,17 +67,38 @@ def disk(folder, seen, sizes, now):
 def main():
     folder, target, minutes, out = Path(sys.argv[2]), sys.argv[3], float(sys.argv[4]), Path(sys.argv[5])
     owner, repo, path = target.split("/", 2)
-    base, end = f"repos/{owner}/{repo}/contents/{path}", time.time() + minutes * 60
+    base = f"repos/{owner}/{repo}/contents/{path}"
     seen, sizes, shas, read, where, commits, next_remote = {}, {}, {}, {}, {}, {}, 0
     disk(folder, seen, sizes, time.time())
     old = {m for m, _ in seen}                            # markers of earlier runs
+    for d in (x for x in api(base) or [] if x["type"] == "dir"):      # files of earlier runs; done before the clock starts
+        shas.update({f["path"]: f["sha"] for f in api(f"repos/{owner}/{repo}/contents/{d['path']}") or []})
+        shas[d["path"]] = d["sha"]
+    end = time.time() + minutes * 60
+    print(f"ready {time.strftime('%H:%M:%S')}", flush=True)
+
+    def save():
+        rows, stamp = [], lambda t: dt.datetime.fromtimestamp(t).strftime("%H:%M:%S") if t else ""
+        for k, (event, landed) in sorted(list(seen.items()), key=lambda x: x[1]):
+            if k[0] in old:
+                continue
+            w = where.get(k, ("", "", ""))
+            rows.append([k[0], k[1], stamp(event), stamp(landed), stamp(w[1]), stamp(read.get(k)), round(landed - event, 1),
+                         round(read[k] - event, 1) if k in read else "", w[0], w[2][:12]])
+        with open(out, "w", newline="", encoding="utf-8") as f:
+            csv.writer(f, lineterminator="\n").writerows([["marker", "source", "event", "on_disk", "commit", "read_back", "disk_s", "total_s", "file", "commit_sha"], *rows])
+        return rows
 
     def follow():                                         # own thread: slow GitHub requests must not delay the time stamps
         while time.time() < end:
             disk(folder, seen, sizes, time.time())
             time.sleep(0.4)
     threading.Thread(target=follow, daemon=True).start()
+    saved = time.time()
     while time.time() < end:
+        if time.time() - saved > 60:                      # keep what was measured if this program is stopped
+            saved = time.time()
+            save()
         if time.time() >= next_remote:
             next_remote = time.time() + 4
             top = api(base) or []
@@ -103,15 +124,7 @@ def main():
                     shas[f["path"]] = f["sha"]
                 shas[d["path"]] = d["sha"]
         time.sleep(0.5)
-    rows, stamp = [], lambda t: dt.datetime.fromtimestamp(t).strftime("%H:%M:%S") if t else ""
-    for k, (event, landed) in sorted(list(seen.items()), key=lambda x: x[1]):
-        if k[0] in old:
-            continue
-        w = where.get(k, ("", "", ""))
-        rows.append([k[0], k[1], stamp(event), stamp(landed), stamp(w[1]), stamp(read.get(k)), round(landed - event, 1),
-                     round(read[k] - event, 1) if k in read else "", w[0], w[2][:12]])
-    with open(out, "w", newline="", encoding="utf-8") as f:
-        csv.writer(f, lineterminator="\n").writerows([["marker", "source", "event", "on_disk", "commit", "read_back", "disk_s", "total_s", "file", "commit_sha"], *rows])
+    rows = save()
     for kind in ("transcript", "output file"):
         v, n = sorted(r[7] for r in rows if r[1] == kind and r[7] != ""), sum(r[1] == kind for r in rows)
         if n:

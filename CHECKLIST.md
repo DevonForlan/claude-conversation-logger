@@ -14,7 +14,8 @@ Done and tested:
 - [x] Recovery on real GitHub: network, login, rejected push, killed worker
 - [x] Several sessions and projects at once, no duplicates
 - [x] Anonymous status of all sessions on GitHub
-- [ ] 60-minute stability run
+- [x] 60-minute stability run
+- [x] Readable on GitHub within 60 s while Claude Code is still working
 
 Open:
 

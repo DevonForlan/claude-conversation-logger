@@ -332,7 +332,7 @@ class Detail(Base):
         for m in ("Blocked: none", "Next: TWO; THREE\n", "1 of 3 tasks (33%)"): self.assertIn(m, p)
 
     def test_unfinished_turn_is_uploaded_while_the_command_runs(self):
-        self.put("C--demo-project-a/s1.jsonl", prompt("ASKED") + line("assistant", uuid="u2", ts=iso(1), message={"content": [{"type": "text", "text": "WORKING"},
+        self.put("C--demo-project-a/s1.jsonl", prompt("ASKED") + line("assistant", uuid="u2", ts=iso(5), message={"content": [{"type": "text", "text": "WORKING"},
                  {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "long job"}}]}))
         o = Path(self.env["CC_ARCHIVE_TASKS"]) / "h/s1/tasks/b1.output"; o.parent.mkdir(parents=True); o.write_text("STEP-1\nhalf-written pass")
         self.run_("once"); st = self.store(live=True); everything = "".join(v[0] for v in st.values())
@@ -350,6 +350,13 @@ class Detail(Base):
 
     def test_someone_else_pushing_at_the_same_time(self):
         self.put("C--demo-project-a/s1.jsonl", prompt("ONE")); self.mode("race"); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue(self.health()["ok"])
+
+    def test_random_call_id_is_not_a_mention(self):
+        (self.root / "restricted_terms.txt").write_text("abc\n"); use = lambda i: line("assistant", ts=iso(), message={"content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": "x"}}]})
+        self.put("C--demo-project-a/s1.jsonl", prompt("FIRST") + use("toolu_01LRpKRUGQo2kAbCPWe5eevk")); self.put("C--demo-project-a/s3.jsonl", line("mode")); self.run_("once"); self.assertIn("FIRST", self.text())
+        self.put("C--demo-project-a/s2.jsonl", prompt("SECOND toolu_01_abc") + use("t1")); self.put("C--demo-project-a/s4.jsonl", prompt("THIRD") + use("toolu_01LRpKRUGQo2kABC-client")); self.run_("once")
+        self.assertNotIn("SECOND", self.text()); self.assertNotIn("THIRD", self.text()); self.assertEqual(self.health()["detail"]["held_sessions"], 2)
+        self.put("C--demo-project-a/s1.jsonl", prompt("more")); self.run_("once"); self.assertEqual("".join(v[0] for v in self.store(live=True).values()).count("waits for a person"), 2)
 
     def test_index_says_why_there_is_no_detail(self):
         (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True})); n = lambda t: line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": t})

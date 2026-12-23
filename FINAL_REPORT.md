@@ -2,7 +2,7 @@
 
 Local recording is complete and needs no setup per project. Complete records reach GitHub automatically, tested end to end with a synthetic project. Real projects are not switched to automatic sync, because company policy requires review and authorization first.
 
-The stability run has not reached 60 minutes without a break yet: the computer went to sleep after 41 and 46 minutes. No record was lost. Results: [TEST_REPORT](TEST_REPORT.md). Each requirement: [REQUIREMENTS_TRACEABILITY_MATRIX](REQUIREMENTS_TRACEABILITY_MATRIX.md).
+A 61-minute run without a break passed on 2026-12-23. Earlier runs ended after 41 and 46 minutes because the computer went to sleep; no record was lost. Results: [TEST_REPORT](TEST_REPORT.md). Each requirement: [REQUIREMENTS_TRACEABILITY_MATRIX](REQUIREMENTS_TRACEABILITY_MATRIX.md).
 
 ## What changed
 

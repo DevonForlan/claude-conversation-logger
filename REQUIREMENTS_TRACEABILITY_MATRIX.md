@@ -74,7 +74,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R35 | Watchdog restarts a dead worker | IMPLEMENTED | VERIFIED | TEST_REPORT 13, 27 | - | - |
 | R36 | Health and sync status, alerts | IMPLEMENTED | VERIFIED | HEALTH_STATUS.md, SYNC_STATUS.md | Alerts are written to a file; there is no pop-up | - |
-| R37 | 60 minutes without a break | IMPLEMENTED | NOT_TESTED | STABILITY.csv, TEST_REPORT 27 | 41 and 46 minutes reached before the computer went to sleep; repeat when enough memory is free | - |
+| R37 | 60 minutes without a break | IMPLEMENTED | VERIFIED | TEST_REPORT 27, STABILITY_60MIN_A.csv | - | - |
 | R38 | Recovery after network, login and push failures | IMPLEMENTED | VERIFIED | TEST_REPORT 26 | - | - |
 | R39 | Resumes after being idle or asleep | IMPLEMENTED | VERIFIED | TEST_REPORT 28 | - | - |
 | R40 | Starts after signing in to Windows | IMPLEMENTED | PARTIAL | Logon trigger registered; start by the same task and by the watchdog tested; the sign-in itself not | Sign out and in once, then run health | Would close the work in progress |

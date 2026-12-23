@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-FORMAT = 7                                                # raise when counting or staging rules change: everything is recomputed
+FORMAT = 8                                                # raise when counting or staging rules change: everything is recomputed
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
 FULL_EVERY = min(60.0, INTERVAL * 4)                      # health check, status pages, recordings
@@ -547,6 +547,8 @@ def detail_state(c, sid, modes):
     r = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
     if not r or r["project"] not in modes:
         return "no: project not approved for upload"
+    if r["state"].startswith("waiting"):
+        return "not yet: nothing recorded"
     if r["state"] != "staged":
         return "no: held for review, may contain restricted content"
     if modes[r["project"]] == "auto":
@@ -629,6 +631,10 @@ ACCOUNT = re.compile(rf"(?i)(?<![A-Za-z0-9]){_USER}(?![A-Za-z0-9])")
 def neutral(text):
     """Remove text injected by the tool itself, and this computer's home folder, OneDrive folder and account names."""
     return ACCOUNT.sub("user", ORG_FOLDER.sub(r"\1OneDrive", HOME_PATH.sub("~", REMINDER.sub("", text))))
+
+
+# Random ids made by the API. A short restricted name can turn up inside one by chance; everything else is searched.
+CALL_ID = re.compile(r"(?<![A-Za-z0-9_])toolu_01[A-Za-z0-9]{22}(?![A-Za-z0-9])")
 
 
 def clean(text):
@@ -795,9 +801,11 @@ def stage(c, p):
         root, state = _norm(p["path"]), "staged"
         if terms is None:
             state = "held: restricted_terms.txt is missing"
-        elif not dirs or any(d != root and not d.startswith(root + "/") for d in dirs):
+        elif not dirs:
+            state = "waiting: nothing recorded yet"
+        elif any(d != root and not d.startswith(root + "/") for d in dirs):
             state = "held: the session also worked outside this project"
-        elif any(t in x for x in map(str.lower, map(neutral, texts.values())) for t in terms):   # before masking, so masks hide nothing
+        elif any(t in x for x in (CALL_ID.sub("", neutral(v)).lower() for v in texts.values()) for t in terms):   # before masking, so masks hide nothing
             state = "held: contains a restricted term"
         n = 0
         if state == "staged":
@@ -841,6 +849,8 @@ def live_page(c, t, p):
     out = [f"# {p['name']}: live record", "", f"- Last checked: {now()}", "- New events are looked for every "
            f"{INTERVAL:g} s and uploaded at most every {DETAIL_EVERY:g} s, also while Claude Code is still working.",
            f"- Last hour, time from event to readable here: {l['events']} events, median {l['p50_s']} s, 95% within {l['p95_s']} s, longest {l['max_s']} s (the newest events are added next time)"]
+    for h in c.execute("SELECT sid, state FROM staged WHERE project=? AND state LIKE 'held%' ORDER BY at DESC", (p["name"],)):
+        out.append(f"- Not uploaded, waits for a person: session {code('s', h['sid'])}, {h['state'][6:]}")
     for s in c.execute("SELECT s.* FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? AND g.state='staged' ORDER BY s.last DESC LIMIT 15", (p["name"],)):
         run, k = json.loads(get(c, "running:" + s["sid"], "[]")), code("s", s["sid"])
         files = [r["path"] for r in c.execute("SELECT path FROM detail WHERE sid=? ORDER BY path", (s["sid"],))]
