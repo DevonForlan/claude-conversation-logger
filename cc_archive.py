@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-FORMAT = 8                                                # raise when counting or staging rules change: everything is recomputed
+FORMAT = 9                                                # raise when counting or staging rules change: everything is recomputed
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
 FULL_EVERY = min(60.0, INTERVAL * 4)                      # health check, status pages, recordings
@@ -762,6 +762,18 @@ def _progress(s, entries, files, written):
         [f"{x[0]} since {x[1]} UTC" for x in [*running_calls, *still]]
 
 
+def _complete(text, written, results):
+    """Claude Code deletes the output file of a foreground command when it ends, often before its last lines were read.
+    The result in the transcript has them. Returns the completed text, or None if no result begins with what was read."""
+    part = text.replace("\r\n", "\n").strip("\n").rstrip()
+    match = [(t, r) for t, r in results if part and t >= written - 2 and r.startswith(part)]
+    if not match:
+        return None
+    full = min(match)[1].rstrip()
+    n = len(full[len(part):].strip("\n").splitlines())
+    return full + "\n" + (f"\n[logger] The last {n} lines were added from the result of this command in the transcript.\n" if n else "")
+
+
 def stage(c, p):
     enc = re.sub(r"[^A-Za-z0-9]", "-", p["path"].replace("\\", "/").rstrip("/"))
     terms = restricted_terms()
@@ -776,7 +788,7 @@ def stage(c, p):
         old = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
         if old and old["mark"] == mark:
             continue
-        entries, texts, events, written = [], {}, [], {}
+        entries, texts, events, written, results, outputs, background = [], {}, [], {}, [], {}, set()
         for f in own:
             rel = Path(f["rel"])
             for g in range(1, f["gen"] + 1):
@@ -788,6 +800,13 @@ def stage(c, p):
                                if e.get("uuid") and e.get("timestamp") and e.get("type") in ("user", "assistant", "system")]
                     if len(rel.parts) == 2:
                         entries += rows
+                    for e in rows:
+                        blocks = (e.get("message") or {}).get("content") if e.get("type") == "user" and e.get("timestamp") else None
+                        for b in blocks if isinstance(blocks, list) else []:
+                            if isinstance(b, dict) and b.get("type") == "tool_result":
+                                text = _text(b.get("content")).replace("\r\n", "\n")
+                                background |= {m[1] or m[2] for m in BG_START.finditer(text)}
+                                results.append((epoch(e["timestamp"]), re.sub(r"\AExit code \d+\n", "", text).lstrip("\n")))
                     name = "session" if len(rel.parts) == 2 else rel.stem
                     texts[re.sub(r"[^\w-]", "_", name) + tag] = _gen_path(MD, rel, g, ".md").read_text(encoding="utf-8")
                 elif rel.suffix in (".txt", ".output"):
@@ -796,7 +815,17 @@ def stage(c, p):
                         text = text[:text.rfind("\n") + 1]
                     name = "output-" + re.sub(r"[^\w-]", "_", rel.stem)
                     texts[name + tag] = text
+                    if rel.suffix == ".output":
+                        outputs[name + tag] = (rel.stem, f["mtime"] / 1e9)
                     written[name] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(f["mtime"] / 1e9))
+        for name, (task, at) in outputs.items():
+            if task in background:                        # these files stay until Claude Code cleans up, so they are complete
+                continue
+            full = _complete(texts[name], at, results)
+            if full:
+                texts[name] = full
+            elif not any(TASKS.glob(f"*/{sid}/tasks/{task}.output")):
+                texts[name] += "\n[logger] Claude Code deleted this file when the command ended, so its last lines may be missing here. The full result is in the transcript.\n"
         dirs = {_norm(e["cwd"]) for e in entries if e.get("cwd")}
         root, state = _norm(p["path"]), "staged"
         if terms is None:
@@ -1089,6 +1118,10 @@ def watchdog():
     restarted = False
     probe = SingleInstance("worker.lock")
     gone = probe.acquire()                                # nobody holds the lock: the worker is really gone
+    end = time.time() + INTERVAL + 15                     # after sleep the heartbeat is old until the worker has had one cycle
+    while not gone and h["heartbeat_age_s"] > STALE_S and time.time() < end:
+        time.sleep(1)
+        h, gone = health(c), probe.acquire()
     if gone or h["heartbeat_age_s"] > STALE_S:
         if gone:
             probe.release()

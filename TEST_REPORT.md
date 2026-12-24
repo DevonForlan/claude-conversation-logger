@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22 and 23, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (33 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22 to 24, Windows 11, Claude Code 2.1.355. "Isolated" = `python -m unittest discover tests` (36 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |
@@ -56,7 +56,10 @@
 | 37 | Tests leave no worker behind | PASS | Failed first: with the Python of a virtual environment one test worker kept running (temporary data only). Fixed in the test; 6 repeats with two Pythons and the full suite left none |
 | 38 | Session c403df has no full record on GitHub | PASS | As designed: its project is not approved for upload. Local capture was complete. Replayed locally as if it had run in the test project, with uploads switched off: the filter releases it, so the missing approval is the only cause |
 | 39 | Automatic sync in the approved test project, nothing pushed by hand | PASS | 2026-12-23 17:06, [session 8408e5](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/8408e5/session-0001.md): 33 measurements of 18 events, 0 lost, median 30 s, longest 41 s. The first lines were readable about 30 s before the running command ended |
-| 40 | A session typed in VS Code syncs automatically | NOT TESTED | Needs the owner: repeat 24e in the folder of the test project. A rehearsal stopped at the question whether to trust the folder, which only the owner should answer |
+| 40 | A session typed in VS Code syncs automatically | NOT TESTED | Needs the owner, and the approval of the test project must be renewed (ended 2026-12-23): repeat 24e in the folder of the test project. A rehearsal stopped at the question whether to trust the folder, which only the owner should answer |
+| 41 | Last lines of separate output files | PASS | Failed first: 97 of 115 comparable output files on this computer ended early, because Claude Code deletes the file when a command ends. The conversation file always had the full result. Now the missing lines are added from that result, or a note says that they may be missing. Checked on the real records of the test project: 7 completed, 2 with a note (nothing had been read before the command ended), 57 unchanged. The corrected files are not on GitHub yet, see 42 |
+| 42 | Expired approval stops uploads | PASS | Live, 2026-12-24: the approval of the test project ended the day before. 9 corrected files were prepared and wait for a person, none was uploaded |
+| 43 | No false alarm after sleep | PASS | Failed first: the watchdog reported an old heartbeat 3 times on 2026-12-24 right after waking. It now gives the worker one cycle. The new test fails with the old version. After 13.7 hours of sleep everything was archived, nothing behind |
 
 Tests 31, 36a and 36b used real sessions and real GitHub, measured by `tools/latency.py`. Direct links to every record, with event, disk, commit and read-back time: [live-sync-test-records.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/live-sync-test-records.md).
 

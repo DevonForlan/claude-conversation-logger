@@ -175,6 +175,12 @@ class Archive(Base):
         self.wait(lambda: self.beat() != old)
         self.assertIn("worker_restarted", [e["recovery_status"] for e in self.errors()])
 
+    def test_old_heartbeat_after_sleep_is_no_alarm(self):
+        self.env["CC_ARCHIVE_INTERVAL"] = "4"; self.start(); self.put("p/s.jsonl", prompt("a")); self.wait(lambda: self.beat()); b = self.root / "heartbeat.json"
+        old = json.loads(b.read_text()); b.write_text(json.dumps({**old, "t": old["t"] - 9999}))
+        self.assertFalse(json.loads(self.run_("watchdog").stdout)["restarted"])
+        self.assertFalse((self.root / "status/ALERTS.md").exists())
+
     def test_crash_between_write_and_checkpoint(self):
         self.put("p/s.jsonl", prompt("a")); self.run_("once")
         with open(self.root / "raw/p/s.jsonl", "ab") as f: f.write(b"half written garb")
@@ -381,6 +387,22 @@ class Detail(Base):
         o.write_text("BG-1\n"); self.run_("once"); o.write_text("BG-1\nBG-2\n"); self.run_("once"); o.unlink(); self.run_("once")
         raw = [f for f in (self.root / "raw").rglob("*b1*")]; self.assertEqual([f.read_text() for f in raw], ["BG-1\nBG-2\n"])
         self.assertIn("BG-2", "".join(v[0] for v in self.store().values()))
+
+    def test_last_lines_of_a_deleted_output_file_come_from_the_result(self):
+        call = lambda i: line("assistant", uuid="c" + i, ts=iso(), message={"content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": "job"}}]})
+        done = lambda i, t: line("user", uuid="r" + i, ts=iso(1), message={"content": [{"type": "tool_result", "tool_use_id": i, "content": t}]})
+        d = Path(self.env["CC_ARCHIVE_TASKS"]) / "h/s1/tasks"; d.mkdir(parents=True); out = lambda n: next(v[0] for k, v in self.store().items() if f"/output-{n}-" in k)
+        self.put("C--demo-project-a/s1.jsonl", prompt("x") + call("t1") + call("t2") + call("t3")); (d / "f1.output").write_text("L-1\nL-2\nhal"); (d / "f2.output").write_text("other\n"); (d / "f3.output").write_text("A\n")
+        self.run_("once"); self.assertEqual(out("f1"), "L-1\nL-2\n")
+        for n in ("f1", "f2", "f3"): (d / f"{n}.output").unlink()
+        self.put("C--demo-project-a/s1.jsonl", done("t1", "Exit code 3\nL-1\nL-2\nhalf\nL-4 ghp_" + "a" * 36) + done("t2", "Output too large, saved elsewhere") + done("t3", "A")); self.run_("once")
+        self.assertTrue(out("f1").startswith("L-1\nL-2\nhalf\nL-4")); self.assertIn("last 2 lines were added", out("f1")); self.assertNotIn("ghp_", out("f1"))
+        self.assertIn("may be missing here", out("f2")); self.assertEqual(out("f3"), "A\n")
+
+    def test_result_completing_an_output_file_can_still_hold_the_session(self):
+        d = Path(self.env["CC_ARCHIVE_TASKS"]) / "h/s1/tasks"; d.mkdir(parents=True); (d / "f1.output").write_text("L-1\n")
+        self.put("C--demo-project-a/s1.jsonl", prompt("x") + line("user", uuid="r1", ts=iso(1), message={"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "L-1\nClientCorp"}]}))
+        self.run_("once"); self.assertEqual(self.store(), {})
 
     def test_empty_output_file_uploads(self):
         self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.put("C--demo-project-a/s1/tool-results/empty.txt", "")

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-24
+- Fixed: separate output files often lacked the last lines of a command, because Claude Code deletes the file when the command ends. The lines are now added from the result in the transcript, or a note says that they may be missing.
+- Fixed: false alarm of the watchdog right after the computer woke up.
+
 ## 2026-12-23
 - Tests: the worker started by the watchdog test is also stopped when Python runs in a virtual environment.
 - Near real-time sync: the worker looks every 15 s and uploads all changes in one commit every 30 s, also during an unfinished turn. Before, each file was uploaded at most every 5 minutes.

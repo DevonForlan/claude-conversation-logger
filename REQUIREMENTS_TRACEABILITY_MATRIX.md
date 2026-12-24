@@ -1,6 +1,6 @@
 # Requirements traceability matrix
 
-2026-12-23. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), PARTIAL (tested in part, the rest is named), NOT_TESTED or BLOCKED.
+2026-12-24. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), PARTIAL (tested in part, the rest is named), NOT_TESTED or BLOCKED.
 
 52 requirements: 48 VERIFIED, 1 PARTIAL, 0 NOT_TESTED, 3 BLOCKED.
 
@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | R03 | Prompts, replies, tool calls and parameters, stdout, stderr, exit codes, times | IMPLEMENTED | VERIFIED | TEST_REPORT 01-06 | - | - |
 | R04 | No fixed-length truncation | IMPLEMENTED | VERIFIED | TEST_REPORT 02, 04 | - | - |
-| R05 | Background tasks, including raw output Claude never read | IMPLEMENTED | VERIFIED | TEST_REPORT 07; test_background_output_is_archived_while_it_grows | Output deleted within 15 s of being written can be missed; the result is still in the transcript | - |
+| R05 | Background tasks, including raw output Claude never read | IMPLEMENTED | VERIFIED | TEST_REPORT 07, 41; test_background_output_is_archived_while_it_grows | Output deleted within 15 s of being written can be missed; the result is still in the transcript | - |
 | R06 | Subagents | IMPLEMENTED | VERIFIED | TEST_REPORT 08 | - | - |
 | R07 | Task list and task state | IMPLEMENTED | VERIFIED | TEST_REPORT 25 | - | - |
 | R08 | Compaction, API errors and usage limits | IMPLEMENTED | VERIFIED | Real cases in the local records: 60 usage limit errors, 5 other API errors, 25 compactions, all archived. TEST_REPORT 35 | - | - |

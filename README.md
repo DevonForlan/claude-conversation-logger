@@ -4,7 +4,7 @@ Keeps a complete local record of Claude Code sessions on Windows, for every proj
 
 | Part | What it does |
 | --- | --- |
-| `cc_archive.py` | Background worker. Every 60 s it copies new session data to `~/.claude/cc-archive`, even if a session crashed or never finished. |
+| `cc_archive.py` | Background worker. Every 15 s it copies new session data to `~/.claude/cc-archive`, even if a session crashed or never finished. |
 | `claude-conversation-logger.js` | `Stop` hook. Writes one Markdown file per turn. |
 | `cc_term_record.py` | Optional. Records the screen of interactive sessions. With `deploy.ps1 -RecordByDefault`, `claude` in PowerShell is recorded automatically; elsewhere use `claude-rec`. |
 

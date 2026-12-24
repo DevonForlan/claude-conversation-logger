@@ -19,11 +19,14 @@ Done and tested:
 - [x] ChatGPT read a [test record](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/be2740/output-b8w74je8i-0001.md) on GitHub and quoted three lines of it
 - [x] Screen recording inside VS Code starts by itself (session c403df)
 - [x] Automatic sync measured again in the [test project](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/8408e5/session-0001.md)
+- [x] Separate output files include the last lines of a command, or say that lines may be missing
+- [x] Uploads stop when the approval of a project ends (seen live on 2026-12-24)
 - [x] Killed worker and outage repeated with the final version
 - [x] Real usage limits, API errors and compactions are archived completely
 
 Open:
 
+- [ ] Approval of the test project renewed (ended 2026-12-23): needs the owner
 - [ ] Automatic start after signing in to Windows: configured, needs one sign-out
 - [ ] VS Code session in the approved test project syncs automatically: needs the owner
 - [ ] Automatic sync of real projects: needs authorization under company policy
