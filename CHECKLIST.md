@@ -21,14 +21,16 @@ Done and tested:
 - [x] Automatic sync measured again in the [test project](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/8408e5/session-0001.md)
 - [x] Separate output files include the last lines of a command, or say that lines may be missing
 - [x] Uploads stop when the approval of a project ends (seen live on 2026-12-24)
+- [x] New sessions synced by themselves, including the end of the output (2026-12-24)
+- [x] Version and health per computer, upload scope per project
 - [x] Killed worker and outage repeated with the final version
 - [x] Real usage limits, API errors and compactions are archived completely
 
 Open:
 
-- [ ] Approval of the test project renewed (ended 2026-12-23): needs the owner
 - [ ] Automatic start after signing in to Windows: configured, needs one sign-out
 - [ ] VS Code session in the approved test project syncs automatically: needs the owner
+- [ ] Second computer: replace the old hook, which uploads without the filter of this logger, and install this version
 - [ ] Automatic sync of real projects: needs authorization under company policy
 - [x] Restricted diagnostics task: anonymised progress page on GitHub
 

@@ -2,7 +2,7 @@
 
 2026-12-24. Implementation status: IMPLEMENTED, PARTIALLY_IMPLEMENTED or NOT_IMPLEMENTED. Test status: VERIFIED (evidence exists), PARTIAL (tested in part, the rest is named), NOT_TESTED or BLOCKED.
 
-52 requirements: 48 VERIFIED, 1 PARTIAL, 0 NOT_TESTED, 3 BLOCKED.
+55 requirements: 50 VERIFIED, 2 PARTIAL, 0 NOT_TESTED, 3 BLOCKED.
 
 ## 1. Root cause and compatibility
 
@@ -97,6 +97,9 @@
 | R50 | Delay measured per event: median, 95%, longest, lost | IMPLEMENTED | VERIFIED | TEST_REPORT 31, tools/latency.py | - | - |
 | R51 | Unfinished commands and background tasks shown as running, with last output time | IMPLEMENTED | VERIFIED | TEST_REPORT 32 | - | - |
 | R52 | Status page says why a session has no full record | IMPLEMENTED | VERIFIED | test_index_says_why_there_is_no_detail | - | - |
+| R53 | Separate output files include the end of the output | IMPLEMENTED | VERIFIED | TEST_REPORT 41, 45 | - | - |
+| R54 | Version and health of several computers | IMPLEMENTED | PARTIAL | TEST_REPORT 46: one real computer, two in the isolated test | Install on the second computer | Access to that computer |
+| R55 | Upload scope of every project is visible | IMPLEMENTED | VERIFIED | TEST_REPORT 47 | - | - |
 | R46 | Remote conflict: two writers at once | IMPLEMENTED | VERIFIED | TEST_REPORT 26d: 2 real HTTP 409 answers, both recovered | - | - |
 | R47 | Health is measured continuously | IMPLEMENTED | VERIFIED | status/metrics.csv, one line per cycle | - | - |
 | R48 | An update replaces every running worker | IMPLEMENTED | VERIFIED | TEST_REPORT 30 | - | - |

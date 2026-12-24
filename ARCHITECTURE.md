@@ -21,7 +21,8 @@ outbox/pending -> a person approves -> outbox/approved -> worker -> GitHub -> re
 
 - **Long records** are split at 200 KB. Finished parts never change, so only the last part and `progress.md` are uploaded again. Restricted names are searched before masking, so a mask cannot hide one.
 - **Measurements**: every cycle adds one line to `status/metrics.csv`. A gap means the computer or the worker was not running.
-- **The status index** covers every project without setup. It is rebuilt from counters, uploaded at most every 2 minutes and only when something changed. It also says why a session has no full record on GitHub. `status/SESSION_INDEX.md` shows locally which code is which session.
+- **The status index** covers every project without setup. It is rebuilt from counters, uploaded at most every 2 minutes and only when something changed. It also says why a session has no full record on GitHub. `status/SESSION_INDEX.md` shows locally which code is which session. A second table gives the upload scope of every project and when its approval ends.
+- **Several computers**: each one writes only its own file `computers/CODE.json` (version, checksum of the program, health, counters) and rebuilds `COMPUTERS.md` from all of them, every 15 minutes or 2 minutes after a change. A computer cannot report that it is off, so the page shows the age of each report.
 
 ## What each layer records
 

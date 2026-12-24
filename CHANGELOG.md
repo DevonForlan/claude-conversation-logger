@@ -1,6 +1,8 @@
 # Changelog
 
 ## 2026-12-24
+- New `COMPUTERS.md`: version, program checksum and health of every computer, and the last upload of an old hook. Two computers can share one repository.
+- `SESSION_STATUS.md` shows the upload scope and the end of the approval for every project.
 - Fixed: separate output files often lacked the last lines of a command, because Claude Code deletes the file when the command ends. The lines are now added from the result in the transcript, or a note says that they may be missing.
 - Fixed: false alarm of the watchdog right after the computer woke up.
 

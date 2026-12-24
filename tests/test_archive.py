@@ -256,6 +256,42 @@ class StatusIndex(Base):
         self.mode("ok"); time.sleep(0.4); self.run_("once"); self.assertEqual(self.remote()[1], 1); self.assertTrue(self.health()["ok"])
 
 
+class Computers(Base):
+    def setUp(self):
+        super().setUp(); self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"; self.first = self.root; self.second = self.root.with_name("archive2")
+        self.put("PRIVATE-DIR/PRIVATE-SID.jsonl", line("user", ts=iso(), message={"content": "PRIVATE-TEXT"}, cwd="C:/demo/PRIVATE-PROJECT"))
+        for r, more in ((self.first, {}), (self.second, {"primary": False, "label": "laptop 2"})):
+            r.mkdir(); (r / "restricted_terms.txt").write_text("ClientCorp\n"); (r / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True, **more}))
+
+    def on(self, root): self.env["CC_ARCHIVE_ROOT"] = str(root); self.run_("once"); return json.loads((root / "status/health.json").read_text())["computer"]
+
+    def files(self): return {k.split("contents/s/")[1]: (base64.b64decode(v["content"]).decode(), v["n"]) for k, v in json.loads((self.gh / "store.json").read_text()).items()}
+
+    def test_two_computers_do_not_overwrite_each_other(self):
+        a = self.on(self.first); index = self.files()["SESSION_STATUS.md"]; b = self.on(self.second); f = self.files()
+        self.assertNotEqual(a, b); self.assertEqual(f["SESSION_STATUS.md"], index); self.assertIn("| active |", f[f"computers/{b}-sessions.md"][0])
+        page = f["COMPUTERS.md"][0]; self.assertIn(f"| {a} | - |", page); self.assertIn(f"| {b} | laptop 2 |", page); self.assertEqual(page.count("| OK |"), 2)
+        self.assertNotIn("PRIVATE", "".join(v[0] for v in f.values())); self.on(self.first); self.assertEqual(self.files()["COMPUTERS.md"][1], f["COMPUTERS.md"][1])    # nothing new: no commit
+
+    def test_old_version_and_silent_computer_are_shown(self):
+        self.on(self.second); s = json.loads((self.gh / "store.json").read_text()); k = next(k for k in s if k.endswith(".json"))
+        x = {**json.loads(base64.b64decode(s[k]["content"])), "version": "2026.1.2", "reported": "2026-01-02 03:04"}; del x["hooks"]
+        s[k]["content"] = base64.b64encode(json.dumps(x).encode()).decode(); (self.gh / "store.json").write_text(json.dumps(s)); self.on(self.first)
+        row = next(l for l in self.files()["COMPUTERS.md"][0].splitlines() if "laptop 2" in l); self.assertIn("(update needed)", row); self.assertIn("no recent report (was OK)", row)
+
+    def test_a_restricted_label_is_not_uploaded(self):
+        (self.first / "restricted_terms.txt").write_text("ClientCorp\n"); t = self.first / "sync_target.json"; t.write_text(json.dumps({**json.loads(t.read_text()), "label": "ClientCorp pc"}))
+        self.on(self.first); self.assertNotIn("COMPUTERS.md", self.files()); self.assertFalse(self.health()["ok"])
+
+    def test_scope_table_says_what_is_uploaded(self):
+        cfg = lambda until: (self.first / "sync_projects.json").write_text(json.dumps({"projects": [{"path": "C:/PRIVATE/DIR", "name": "demo", "mode": "auto", "authorized_by": "x", "authorization_ref": "y", "valid_until": until}]}))
+        row = lambda: self.files()["SESSION_STATUS.md"][0].split("## Upload scope")[1]
+        self.on(self.first); self.assertIn("| status only (not approved) |  | 1 | 0 |", row())
+        (self.first / "restricted_terms.txt").write_text("ClientCorp\n"); sub = "C--PRIVATE-DIR/s2.jsonl"; self.put(sub, line("user", ts=iso(), message={"content": "hello"}, cwd="C:/PRIVATE/DIR"))
+        cfg("2999-01-01"); self.on(self.first); self.on(self.first); self.assertIn("| complete records, automatic | 2999-01-01 | 1 | 0 |", row())
+        cfg("2020-01-01"); self.on(self.first); self.assertIn("only after a person approves them | 2020-01-01 (ended) | 1 | 0 |", row())
+
+
 class Detail(Base):
     def setUp(self):
         super().setUp(); self.env["CC_ARCHIVE_DETAIL_EVERY"] = "0"; self.root.mkdir()

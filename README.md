@@ -40,6 +40,21 @@ To turn uploads on, create `~/.claude/cc-archive/sync_target.json`:
 
 List names that must never be uploaded in `~/.claude/cc-archive/restricted_terms.txt`, one per line. Approval is refused until that file exists.
 
+## Several computers
+
+Every computer reports its version and health to `COMPUTERS.md` in the private repository. Computers appear as codes; `python $a health` shows the code of the computer you are on.
+
+On the first computer keep the configuration above. On every other Windows computer:
+
+1. Clone this repository and run `install.ps1` and `deploy.ps1`.
+2. Copy `restricted_terms.txt` from the first computer by an approved way. Without it nothing with session content is released.
+3. Create `sync_target.json` as above, and add `"primary": false`, so that the status page of the first computer is not overwritten. `"label": "laptop 2"` is optional and is shown on GitHub.
+4. Do not copy `sync_projects.json`. Without it only anonymous status is uploaded; approve projects per computer.
+5. If an older hook uploads conversations by itself, remove its entries from `~/.claude/settings.json` (keep a copy of the file). With `"legacy_dir": "logs"` on the first computer, `COMPUTERS.md` shows when an old hook last wrote.
+6. Check that the computer appears in `COMPUTERS.md` with health OK.
+
+To update a computer: `git pull`, then `deploy.ps1`. `COMPUTERS.md` marks computers with an older version. The worker and the scheduled tasks support Windows only.
+
 ## Sync complete records
 
 List projects in `~/.claude/cc-archive/sync_projects.json`. Projects that are not listed stay on this computer.

@@ -10,8 +10,8 @@ transcripts under ~/.claude/projects are written continuously by Claude Code its
   outbox/    files that may leave this computer: pending/ -> (a person approves) -> approved/ -> synced/
 
 Files leave this computer only after a person approved that exact content (the approval is tied to its SHA-256).
-The one automatic upload is SESSION_STATUS.md: anonymous codes, times and counts in a fixed layout, never any text from a
-session. It is off unless sync_target.json contains "status_index": true.
+The automatic uploads are SESSION_STATUS.md and COMPUTERS.md: anonymous codes, versions, times and counts in a fixed layout, never
+any text from a session. They are off unless sync_target.json contains "status_index": true.
 
 Complete session records can be synced per project (sync_projects.json). Default is "review": one command approves everything
 staged so far. "auto" needs a recorded authorization with an expiry date, otherwise the project falls back to review.
@@ -20,13 +20,14 @@ Commands: worker | once | watchdog | health | show SID | search TEXT | pending |
           review PROJECT | approve-project PROJECT --reviewer WHO | verify-project PROJECT
 """
 import tempfile
-import argparse, base64, datetime as dt, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, time
+import argparse, base64, datetime as dt, hashlib, json, os, platform, re, shutil, sqlite3, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
+VERSION = "2026.12.24"                                    # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 9                                                # raise when counting or staging rules change: everything is recomputed
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -35,6 +36,7 @@ STALE_S = max(180.0, INTERVAL * 3)
 ACTIVE_S = 15 * 60
 INDEX_EVERY = float(os.environ.get("CC_ARCHIVE_INDEX_EVERY") or 120)
 INDEX_DAYS = 14
+COMPUTER_EVERY = float(os.environ.get("CC_ARCHIVE_COMPUTER_EVERY") or 900)
 DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 30)    # one commit for all changes; GitHub allows about 500 writes an hour
 PART = 200_000                                            # bytes; only the last part of a session is uploaded again
 MAX_FILES, MAX_BYTES = 100, 4_000_000                      # per commit
@@ -565,24 +567,101 @@ def publish_index(c, t):
         return
     if prev and time.time() - dt.datetime.fromisoformat(prev["verified_at"]).timestamp() < INDEX_EVERY:
         return
-    rows, modes = [], {p["name"]: p["mode"] for p in sync_projects()}
+    rows, projects, per = [], {p["name"]: p for p in sync_projects()}, {}
+    modes = {n: p["mode"] for n, p in projects.items()}
+    belongs = {r["sid"]: (r["project"], r["state"]) for r in c.execute("SELECT sid, project, state FROM staged")}
     for s in c.execute("SELECT * FROM sessions ORDER BY last DESC"):
         last, cells = session_row(s)
         if last > time.time() - INDEX_DAYS * 86400:
             rows.append("| " + " | ".join(map(str, [code("s", s["sid"]), code("p", s["project"]), *cells, detail_state(c, s["sid"], modes)])) + " |")
-    digest = hashlib.sha256("\n".join(rows).encode()).hexdigest()
+            name, state = belongs.get(s["sid"], ("", ""))
+            x = per.setdefault(code("p", s["project"]), {"names": set(), "n": 0, "held": 0})
+            x["names"] |= {name} & set(projects)
+            x["n"] += 1
+            x["held"] += state.startswith("held")
+    today, scope = dt.date.today().isoformat(), []
+    for k, x in sorted(per.items()):
+        p = projects[min(x["names"])] if x["names"] else None
+        what = "status only (not approved)" if not p else "complete records, automatic" if p["mode"] == "auto" else "complete records, only after a person approves them"
+        until = p["until"] if p else ""
+        scope.append(f"| {k} | {what} | {until + (' (ended)' if until and until < today else '') if p else ''} | {x['n']} | {x['held']} |")
+    digest = hashlib.sha256("\n".join(rows + scope).encode()).hexdigest()
     if prev and prev["sha"] == digest:
         return
     body = "\n".join(["# Claude Code session status", "", f"Generated {now()}. Sessions of the last {INDEX_DAYS} days on one computer. "
                       "Codes are anonymous; no names, paths or conversation text.", "",
-                      f"| Session | Project | {COLS} | Full record on GitHub |", "|" + " --- |" * 12, *rows, ""])
+                      f"| Session | Project | {COLS} | Full record on GitHub |", "|" + " --- |" * 12, *rows, "", "## Upload scope per project", "", "Status = the table above. Held = a restricted name was found or the session left its project.", "",
+                      "| Project | What is uploaded | Approval ends | Sessions | Held |", "|" + " --- |" * 5, *scope, ""])
     try:
-        commit = upload(t, INDEX_NAME, body.encode("utf-8"))
+        commit = upload(t, INDEX_NAME if t.get("primary", True) else f"computers/{computer()}-sessions.md", body.encode("utf-8"))
         c.execute("INSERT OR REPLACE INTO outbox VALUES(?,?,?,?,?,?,?)", (INDEX_NAME, digest, "", "", "index", commit, now()))
         succeeded(c, key, "status-index")
         c.commit()
     except Exception as ex:
         failed(c, key, "status-index", ex)
+
+
+def computer():
+    return code("c", platform.node())
+
+
+def file_version(p):
+    return hashlib.sha256(Path(p).read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8] if Path(p).exists() else ""
+
+
+def publish_computer(c, h):
+    """Version and health of this computer, and one page for all computers. Every computer writes only its own file, and builds the
+    page from the files of all. Codes, numbers and fixed texts only; a name appears only if sync_target.json gives one ("label")."""
+    cfg, key = ROOT / "sync_target.json", "computer"
+    t = json.loads(cfg.read_text(encoding="utf-8")) if cfg.exists() else {}
+    label = t.get("label", "")
+    if not t.get("status_index") or not due(c, key):
+        return
+    try:
+        if label and (not re.fullmatch(r"[A-Za-z0-9 ._-]{1,30}", label) or violations(label)):
+            raise ValueError("sync_target.json: the label may not be used")
+        me = {"code": computer(), "label": label, "version": VERSION, "program": file_version(__file__), "system": f"{platform.system()} {platform.release()}",
+              "ok": h["ok"], "behind": len(h["not_archived"]), "damaged": len(h["bad_copies"]), "failing": len(h["retrying"]), "held": h["detail"]["held_sessions"],
+              "files": h["files"], "hooks": len(h["hooks"]["present"]), "old_hook": file_version(SETTINGS.parent / "hooks" / "cc_global_log.py"),
+              "auto_projects": len({p["name"] for p in sync_projects() if p["mode"] == "auto"})}
+        same, since = json.dumps({k: v for k, v in me.items() if k != "files"}, sort_keys=True), time.time() - float(get(c, "computer_at", 0))
+        if since < (COMPUTER_EVERY if same == get(c, "computer_was", "") else INDEX_EVERY):
+            return
+        me["reported"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+        base, all_ = f"repos/{t['repo']}/contents/{t['dir']}/computers", {me["code"]: me}
+        try:
+            listed = gh_api(f"{base}?ref={t['branch']}")
+        except RuntimeError as ex:
+            if "404" not in str(ex):
+                raise
+            listed = []
+        for f in listed:
+            m = re.search(r"/([0-9a-f]{6})\.json$", f["path"])
+            if m and m[1] not in all_:
+                x = json.loads(base64.b64decode(gh_api(f"{base}/{m[1]}.json?ref={t['branch']}")["content"]))
+                all_[m[1]] = {**dict.fromkeys(me, ""), "reported": "2000-01-01 00:00", **x}      # other versions may report other fields
+        order = lambda v: [int(x) for x in re.findall(r"\d+", str(v))]
+        newest = max((x["version"] for x in all_.values()), key=order)
+        out = ["# Computers with the logger", "", f"- Generated: {me['reported']} UTC by {me['code']}. Every computer reports at least every {COMPUTER_EVERY / 60:g} minutes while it is awake.",
+               "- An old report means that the computer is asleep, off or offline, or that its logger does not run.", f"- Newest version reported: {newest}", "",
+               "| Computer | Name | System | Version | Program | Health | Last report (UTC) | Behind | Damaged | Failing | Held sessions | Hooks | Old hook file | Automatic projects |", "|" + " --- |" * 14]
+        for k, x in sorted(all_.items()):
+            state = "OK" if x["ok"] else "NEEDS ATTENTION"
+            fresh = dt.datetime.strptime(x["reported"], "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone.utc).timestamp() > time.time() - 3 * COMPUTER_EVERY - 60
+            out.append("| " + " | ".join(str(y).replace("|", "/") for y in [k, x["label"] or "-", x["system"], x["version"] + ("" if x["version"] == newest else " (update needed)"), x["program"],
+                       state if fresh else f"no recent report (was {state})", x["reported"], x["behind"], x["damaged"], x["failing"], x["held"], x["hooks"], x["old_hook"] or "none", x["auto_projects"]]) + " |")
+        if t.get("legacy_dir"):                           # an older logger that writes to the same repository by itself
+            last = gh_api(f"repos/{t['repo']}/commits?path={t['legacy_dir']}&per_page=1&sha={t['branch']}")
+            out += ["", "## Computers that still use the old hook", "", f"- Last upload by an old hook: {last[0]['commit']['committer']['date'] if last else 'never'}",
+                    "- The old hook reports no computer, version or health, and does not use the filter of this logger. It has to be replaced on that computer."]
+        push_batch(t, {f"computers/{me['code']}.json": (json.dumps(me, indent=1) + "\n").encode(), "COMPUTERS.md": ("\n".join(out) + "\n").encode()})
+        put(c, "computer_at", time.time())
+        put(c, "computer_was", same)
+        succeeded(c, key, "computer")
+        c.commit()
+    except Exception as ex:
+        c.rollback()
+        failed(c, key, "computer", ex, longest=600)
 
 
 def sync(c):
@@ -657,7 +736,8 @@ def sync_projects():
             raise ValueError("sync_projects.json: every project needs a path and a plain name")
         granted = p.get("mode") == "auto" and p.get("authorized_by") and p.get("authorization_ref") \
             and p.get("valid_until", "") >= dt.date.today().isoformat()
-        out.append({"name": p["name"], "path": p["path"], "mode": "auto" if granted else "review"})
+        out.append({"name": p["name"], "path": p["path"], "mode": "auto" if granted else "review",
+                    "until": p.get("valid_until", "") if re.fullmatch(r"\d{4}-\d\d-\d\d", p.get("valid_until", "")) else ""})
     return out
 
 
@@ -920,7 +1000,7 @@ def sync_detail(c, t):
         sids = [r["sid"] for r in c.execute("SELECT sid FROM staged WHERE project=? AND state='staged'", (p["name"],))]
         busy = since > 120 and any(get(c, "running:" + x, "[]") != "[]" and epoch(c.execute("SELECT last FROM sessions WHERE sid=?", (x,)).fetchone()["last"]) > time.time() - 3600 for x in sids)
         if busy or any(d["project"] == p["name"] for d in rows.values()):
-            items[p["name"] + "/LIVE.md"] = live_page(c, t, p)
+            items[p["name"] + ("/LIVE.md" if t.get("primary", True) else f"/LIVE-{computer()}.md")] = live_page(c, t, p)
     if not items:
         return
     put(c, "batch_at", time.time())
@@ -1022,7 +1102,7 @@ def health(c):
 
 
 def write_status(c):
-    h = health(c)
+    h = {"version": VERSION, "computer": computer(), **health(c)}
     write_atomic(STATUS / "health.json", json.dumps(h, ensure_ascii=False, indent=1))
     ls, ix = h["last_sync"] or {}, h["status_index"] or {}
     write_atomic(STATUS / "HEALTH_STATUS.md", "\n".join([
@@ -1086,7 +1166,9 @@ def cycle(c, full=True):
     sync(c)
     write_atomic(BEAT, json.dumps({"t": time.time(), "pid": os.getpid(), "at": now(), "changed": changed, "errors": errors}))
     if full:
-        write_metrics(c, write_status(c), time.time() - t0)
+        h = write_status(c)
+        publish_computer(c, h)
+        write_metrics(c, h, time.time() - t0)
     return changed, errors
 
 
@@ -1162,7 +1244,7 @@ def main():
         if sys.stdout:
             print(json.dumps({"ok": h["ok"], "alerts": h["alerts"], "restarted": r}, ensure_ascii=False))
     elif a.cmd == "health":
-        h = health(c)
+        h = {"version": VERSION, "computer": computer(), **health(c)}
         print(json.dumps(h, ensure_ascii=False, indent=1))
         raise SystemExit(0 if h["ok"] else 2)
     elif a.cmd == "show":
