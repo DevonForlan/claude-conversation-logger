@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-27.1
+- Fixed: a message sent while Claude was still working was missing in the readable record (Claude Code stores it as an attachment). Old records were rendered again.
+- Fixed: notices of background tasks were shown and counted as prompts of the user. Context that Claude Code adds for the model only is no longer uploaded.
+- New `LATEST.md` per project: the newest turn with its complete final reply under one address. New `INDEX.md`: every session with stable links. New `latest.md` per session, with the state of the turn.
+- Every entry has the first 8 characters of its id in the heading. New `tools/coverage.py` compares all sessions that may be uploaded with a fresh clone, entry by entry, and checks that excluded sessions are not on GitHub.
+- `SESSION_STATUS.md` counts how much of everything recorded is completely on GitHub, separately from engineering progress.
+- Running sessions are uploaded before old records that are uploaded again.
+- Turn time and hook results are shown; before, these entries were empty.
+
 ## 2026-12-27
 - Fixed: `SESSION_STATUS.md` said "project not approved" for up to about two minutes for a new session of an approved project. It now says "not yet" until the first upload is confirmed.
 - Fixed: `LIVE.md` showed an empty delay after a first upload. The page is written once more after the last upload, with the measured delay.

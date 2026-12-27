@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22 to 27, Windows 11, Claude Code 2.1.355 to 2.1.358. "Isolated" = `python -m unittest discover tests` (42 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22 to 27, Windows 11, Claude Code 2.1.355 to 2.1.358. "Isolated" = `python -m unittest discover tests` (48 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |
@@ -65,6 +65,7 @@
 | 46 | Several computers | PARTIAL | Isolated: two computers do not overwrite each other, an old version and a silent computer are marked, a restricted label is refused. Live: one computer reports in [COMPUTERS.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/COMPUTERS.md). Not tried with a second real computer |
 | 47 | Upload scope per project | PASS | Isolated and live: [SESSION_STATUS.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/SESSION_STATUS.md), second table. One project is automatic, two need a person, all others are status only |
 | 48 | Status of a new session of an approved project | PASS | Failed first: for 2 min 16 s SESSION_STATUS.md said "project not approved" for session 159014, although its project is approved, because the page was written before the session had been assigned to its project. The upload was not affected. Now the records go first and the page says "not yet" until the first upload is confirmed. The new test fails with the old version. LIVE.md also showed an empty delay after a first upload; it now says so and adds the delay once the session is quiet. Live with the installed version: [session 9f51fc](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/9f51fc/session-0001.md), 6 of 6 events, longest 39 s |
+| 49 | Full conversation availability | See report | New acceptance baseline of 2026-12-27 with its own matrix A01 to A13: [logger-full-conversation-progress.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/logger-full-conversation-progress.md) |
 
 Tests 31, 36a and 36b used real sessions and real GitHub, measured by `tools/latency.py`. Direct links to every record, with event, disk, commit and read-back time: [live-sync-test-records.md](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/progress/live-sync-test-records.md).
 

@@ -27,8 +27,8 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.27"                                    # raise with every release; COMPUTERS.md compares computers by it
-FORMAT = 9                                                # raise when counting or staging rules change: everything is recomputed
+VERSION = "2026.12.27.1"                                  # raise with every release; COMPUTERS.md compares computers by it
+FORMAT = 11                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
 FULL_EVERY = min(60.0, INTERVAL * 4)                      # health check, status pages, recordings
@@ -191,15 +191,52 @@ def _fence(s):
     return f"{f}\n{s}\n{f}\n"
 
 
+def origin(e):
+    o = e.get("origin") or (e.get("attachment") or {}).get("origin")
+    return (o.get("kind") if isinstance(o, dict) else o) or "human"
+
+
+def prompt_text(e):
+    """What a person typed, or None. A message sent while Claude is working is stored as an attachment, not as a user entry."""
+    a = e.get("attachment") or {}
+    if e.get("type") == "attachment" and a.get("type") == "queued_command" and not a.get("isMeta") and origin(e) == "human":
+        return _text(a.get("prompt"))
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary") or origin(e) != "human":
+        return None
+    content = (e.get("message") or {}).get("content")
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else [b for b in content or [] if isinstance(b, dict)]
+    if any(b.get("type") == "tool_result" for b in blocks) or not blocks:
+        return None
+    text = _text(blocks)
+    return None if text.startswith("<local-command-") else text
+
+
+def heading(e):
+    """Title of a text entry that is not a reply. Text that Claude Code adds for the model only is not shown (None)."""
+    if e.get("isCompactSummary"):
+        return "### Summary made by a compaction"
+    if e.get("isMeta") and origin(e) == "human":
+        return None
+    if origin(e) != "human":
+        return f"#### Notice: {re.sub('[^a-z-]', '', origin(e))}"
+    return "### User" if prompt_text(e) is not None else "#### Local command output"
+
+
 def render(e):
+    """Every heading ends with the first 8 characters of the entry's id, so that both sides can be compared entry by entry."""
     ts, kind, out = e.get("timestamp", ""), e.get("type"), []
+    if e.get("uuid"):
+        ts += " · id " + str(e["uuid"])[:8]
     msg = e.get("message") or {}
     content = msg.get("content")
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
     if kind == "user":
         for b in blocks:
             if b.get("type") == "text":
-                out.append(f"### User · {ts}\n\n{b.get('text', '')}\n")
+                title = heading(e)
+                out.append(f"{title} · {ts}\n\n{b.get('text', '')}\n" if title else f"#### Context added by Claude Code, not shown to the user · {ts}\n\n(kept in the local copy only)\n")
+            elif b.get("type") in ("image", "document"):
+                out.append(f"#### Attached {b['type']} · {ts}\n\n(kept in the local copy only)\n")
             elif b.get("type") == "tool_result":
                 r = e.get("toolUseResult")
                 out.append(f"#### Tool result{' (error)' if b.get('is_error') else ''} · {ts} · {b.get('tool_use_id', '')}\n")
@@ -219,8 +256,22 @@ def render(e):
             elif b.get("type") == "tool_use":
                 out.append(f"#### Tool call: {b.get('name')} · {ts} · {b.get('id', '')}\n\n"
                            + _fence(json.dumps(b.get("input"), ensure_ascii=False, indent=1)))
-    elif kind == "system" or e.get("isApiErrorMessage"):
-        out.append(f"#### System: {e.get('subtype', '')} · {ts}\n\n{e.get('content', '')}\n")
+    elif kind == "system":
+        text = str(e.get("content") or "")
+        if e.get("subtype") == "turn_duration":
+            text = f"Turn ended after {(e.get('durationMs') or 0) / 1000:.1f} s"
+        elif e.get("subtype") == "stop_hook_summary":
+            text = f"{e.get('hookCount', 0)} hooks ran at the end of the turn, {len(e.get('hookErrors') or [])} errors"
+        out.append(f"#### {'Recap shown by Claude Code' if e.get('subtype') == 'away_summary' else 'System: ' + str(e.get('subtype', ''))} · {ts}\n\n{text}\n")
+    elif kind == "attachment":
+        a = e.get("attachment") or {}
+        if a.get("type") == "queued_command" and (not a.get("isMeta") or origin(e) != "human"):
+            title = "### User (sent while Claude was working)" if prompt_text(e) is not None else heading(e)
+            out.append(f"{title} · {ts}\n\n{_text(a.get('prompt'))}\n")
+        elif a.get("type") == "file":
+            out.append(f"#### File attached by the user · {ts}\n\n{a.get('displayPath') or a.get('filename', '')}\n")
+        elif a.get("type") == "task_status":
+            out.append(f"#### Background task · {ts}\n\n{a.get('description', '')}: {a.get('status', '')}\n")
     return "\n".join(out) + ("\n" if out else "")
 
 
@@ -237,17 +288,14 @@ def index(c, sid, project, entries):
             s["project"] = Path(e["cwd"]).name if s["project"] == project else s["project"]
         s["api_errors"] += bool(e.get("isApiErrorMessage"))
         s["compactions"] += e.get("subtype") == "compact_boundary"
+        s["prompts"] += prompt_text(e) is not None
         if e.get("type") not in ("user", "assistant"):     # "api-request-blob" entries repeat messages already counted
             continue
         content = (e.get("message") or {}).get("content")
-        if e.get("type") == "user" and isinstance(content, str) and not e.get("isMeta"):
-            s["prompts"] += 1
         for b in content if isinstance(content, list) else []:
             if not isinstance(b, dict):
                 continue
-            if b.get("type") == "text" and e.get("type") == "user" and not e.get("isMeta"):
-                s["prompts"] += 1
-            elif b.get("type") == "tool_result":
+            if b.get("type") == "tool_result":
                 s["tool_errors"] += bool(b.get("is_error"))
             elif b.get("type") == "tool_use":
                 s["tools"] += 1
@@ -287,6 +335,18 @@ def _append_at(path, off, data):
         os.fsync(f.fileno())
 
 
+def parse(data):
+    entries = []
+    for line in data.split(b"\n"):
+        try:
+            e = json.loads(line) if line.strip() else None
+            if isinstance(e, dict):
+                entries.append(e)
+        except ValueError:
+            entries.append({"type": "system", "subtype": "unparsed_line", "content": "see raw copy"})
+    return entries
+
+
 def archive_file(c, src, rel):
     st = src.stat()
     row = c.execute("SELECT * FROM files WHERE rel=?", (rel,)).fetchone()
@@ -311,14 +371,7 @@ def archive_file(c, src, rel):
             chunk = f.read()
             chunk = chunk[:chunk.rfind(b"\n") + 1]        # an unfinished last line is picked up next time
             if chunk:
-                entries = []
-                for line in chunk.splitlines():
-                    try:
-                        e = json.loads(line)
-                        if isinstance(e, dict):
-                            entries.append(e)
-                    except ValueError:
-                        entries.append({"type": "system", "subtype": "unparsed_line", "content": "see raw copy"})
+                entries = parse(chunk)
                 _append_at(_gen_path(RAW, rel, gen), off, chunk)
                 md = "".join(render(e) for e in entries).encode("utf-8", "replace")
                 _append_at(_gen_path(MD, rel, gen, ".md"), md_off, md)
@@ -382,23 +435,21 @@ def sources(c):
 
 
 def reindex(c):
-    """Recount every session from the archived raw copies after the counting rules changed."""
+    """Render and count everything again from the archived raw copies after the rules changed."""
     if c.execute("PRAGMA user_version").fetchone()[0] >= FORMAT:
         return
     c.execute("DELETE FROM sessions")
     for f in c.execute("SELECT * FROM files WHERE rel LIKE '%.jsonl'").fetchall():
         parts = Path(f["rel"]).parts
-        if len(parts) != 2:
-            continue
-        entries = []
-        for ln in _gen_path(RAW, f["rel"], f["gen"]).read_bytes().splitlines():
-            try:
-                e = json.loads(ln)
-            except ValueError:
-                continue
-            if isinstance(e, dict):
-                entries.append(e)
-        index(c, Path(f["rel"]).stem, parts[0], entries)
+        for g in range(1, f["gen"] + 1):
+            raw = _gen_path(RAW, f["rel"], g)
+            entries = parse(raw.read_bytes()) if raw.exists() else []
+            md = "".join(render(e) for e in entries).encode("utf-8", "replace")
+            write_atomic(_gen_path(MD, f["rel"], g, ".md"), md)
+        c.execute("UPDATE files SET md_off=? WHERE rel=?", (len(md), f["rel"]))
+        if len(parts) == 2:
+            index(c, Path(f["rel"]).stem, parts[0], entries)
+        write_atomic(BEAT, json.dumps({"t": time.time(), "pid": os.getpid(), "at": now(), "changed": 0, "errors": 0}))      # this can take minutes
     c.execute(f"PRAGMA user_version={FORMAT}")
     c.commit()
 
@@ -580,6 +631,30 @@ def detail_state(c, sid, modes, owner):
     return "yes: automatic" if auto else "yes: approved"
 
 
+def coverage(c, projects):
+    """How much of everything recorded on this computer is completely on GitHub. Counts of all sessions, not only of the last days."""
+    modes, own, n, folders = {p["name"]: p["mode"] for p in projects}, owners(c, projects), dict.fromkeys(COVER, 0), {}
+    states = {r["sid"]: r["state"] for r in c.execute("SELECT sid, state FROM staged")}
+    files = {r["sid"]: (r["n"], r["same"]) for r in c.execute("SELECT sid, COUNT(*) n, SUM(sha=synced_sha) same FROM detail GROUP BY sid")}
+    for s in c.execute("SELECT sid, project, prompts FROM sessions").fetchall():
+        mode, state, (all_, same) = modes.get(own.get(s["sid"])), states.get(s["sid"], ""), files.get(s["sid"], (0, 0))
+        k = "none" if not mode else "held" if state.startswith("held") else "empty" if state.startswith("waiting") else \
+            "full" if all_ and all_ == same else "open" if mode == "auto" else "person"
+        n[k] += 1
+        folders.setdefault(s["project"], set()).add(k)
+    total, fit = sum(n.values()), n["full"] + n["open"]
+    share = lambda a, b: f"{a} of {b} ({100 * a / b:.0f}%)" if b else "none"
+    return ["## Coverage", "", "All sessions recorded on this computer. \"Full\" = every file of the session was read back from GitHub and is identical to the released local version (secrets masked).", "",
+            f"- Full record on GitHub, of all recorded sessions: {share(n['full'], total)}", f"- Full record on GitHub, of the sessions that may be uploaded: {share(n['full'], fit)}",
+            f"- Projects (working folders) with at least one full record: {share(sum('full' in v for v in folders.values()), len(folders))}", "",
+            "| Sessions | Number |", "| --- | --- |", *[f"| {COVER[k]} | {v} |" for k, v in n.items()]]
+
+
+COVER = {"full": "Full record on GitHub, verified", "open": "May be uploaded, newest part not verified yet", "empty": "Nothing said in it yet",
+         "person": "Project needs a person's approval of the content", "held": "Held: restricted name found or work outside the project; stays on this computer",
+         "none": "Project not approved for upload; stays on this computer, only anonymous status"}
+
+
 def publish_index(c, t):
     """Fixed layout, numbers and codes only. Nothing here is copied from a session's text, names or paths."""
     key = "sync:" + INDEX_NAME
@@ -606,13 +681,14 @@ def publish_index(c, t):
         what = "status only (not approved)" if not p else "complete records, automatic" if p["mode"] == "auto" else "complete records, only after a person approves them"
         until = p["until"] if p else ""
         scope.append(f"| {k} | {what} | {until + (' (ended)' if until and until < today else '') if p else ''} | {x['n']} | {x['held']} |")
-    digest = hashlib.sha256("\n".join(rows + scope).encode()).hexdigest()
+    cover = coverage(c, projects.values())
+    digest = hashlib.sha256("\n".join(rows + scope + cover).encode()).hexdigest()
     if prev and prev["sha"] == digest:
         return
     body = "\n".join(["# Claude Code session status", "", f"Generated {now()}. Sessions of the last {INDEX_DAYS} days on one computer. "
                       "Codes are anonymous; no names, paths or conversation text.", "",
                       f"| Session | Project | {COLS} | Full record on GitHub |", "|" + " --- |" * 12, *rows, "", "## Upload scope per project", "", "Status = the table above. Held = a restricted name was found or the session left its project.", "",
-                      "| Project | What is uploaded | Approval ends | Sessions | Held |", "|" + " --- |" * 5, *scope, ""])
+                      "| Project | What is uploaded | Approval ends | Sessions | Held |", "|" + " --- |" * 5, *scope, "", *cover, ""])
     try:
         commit = upload(t, INDEX_NAME if t.get("primary", True) else f"computers/{computer()}-sessions.md", body.encode("utf-8"))
         c.execute("INSERT OR REPLACE INTO outbox VALUES(?,?,?,?,?,?,?)", (INDEX_NAME, digest, "", "", "index", commit, now()))
@@ -795,17 +871,17 @@ def _progress(s, entries, files, written):
         content = (e.get("message") or {}).get("content")
         if e.get("type") in ("user", "queue-operation"):
             ended |= {a or b for a, b in BG_END.findall(_text(content or e.get("content")))}
+        if prompt_text(e) is not None:
+            last["user"] = prompt_text(e)
         if e.get("type") not in ("user", "assistant"):
             continue
-        if isinstance(content, str) and e.get("type") == "user" and not e.get("isMeta"):
-            last["user"] = content
         for b in content if isinstance(content, list) else []:
             if b.get("type") == "tool_result":
                 finished.add(b.get("tool_use_id"))
                 for m in BG_START.finditer(_text(b.get("content"))):
                     background[m[1] or m[2]] = calls.get(b.get("tool_use_id"), ("tool", (e.get("timestamp") or "")[:19].replace("T", " "), ""))
-            if b.get("type") == "text" and not e.get("isMeta"):
-                last[e.get("type")] = b.get("text", "")
+            if b.get("type") == "text" and e.get("type") == "assistant":
+                last["assistant"] = b.get("text", "")
             elif b.get("type") == "tool_result" and b.get("is_error"):
                 why = next((x.strip() for x in _text(b.get("content")).splitlines() if x.strip()), "")
                 failed.append(f"- {(e.get('timestamp') or '')[:16].replace('T', ' ')} {calls.get(b.get('tool_use_id'), ('tool',))[0]}: {why[:200]}")
@@ -863,6 +939,41 @@ def _progress(s, entries, files, written):
         [f"{x[0]} since {x[1]} UTC" for x in [*running_calls, *still]]
 
 
+UNUSED = "The newest turn is shorter and does not need this page. Everything is in the session files.\n"
+
+
+def _latest(entries):
+    """The newest turn on one page: what started it, everything Claude wrote in it and the final reply in full, never shortened."""
+    begins = [i for i, e in enumerate(entries) if e.get("type") == "user" and (prompt_text(e) is not None or (heading(e) or "").startswith("#### Notice"))
+              and not (prompt_text(e) or "").startswith("[Request interrupted")]
+    local = lambda i, n: (prompt_text(entries[i]) or "").startswith("<command-") and not any(e.get("type") == "assistant" for e in entries[i:n])
+    start = max((i for i, n in zip(begins, [*begins[1:], len(entries)]) if not local(i, n)), default=0)       # /recap and the like start no turn
+    turn, said, results, calls, recap, state, stop = entries[start:], [], set(), 0, "", "Claude is still working", ""
+    asked = [f"{(heading(e) or '### User').strip('# ')}, {e.get('timestamp', '')}:\n\n{prompt_text(e) if prompt_text(e) is not None else _text((e.get('message') or {}).get('content'))}\n"
+             for i, e in enumerate(turn) if i == 0 or prompt_text(e) is not None]
+    for e in turn:
+        m = e.get("message") or {}
+        blocks = [b for b in m.get("content") if isinstance(b, dict)] if isinstance(m.get("content"), list) else []
+        if e.get("type") == "assistant":
+            stop = m.get("stop_reason") or stop
+            calls += sum(b.get("type") == "tool_use" for b in blocks)
+            text = "\n\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            if text:
+                said.append((e.get("timestamp", ""), str(e.get("uuid", ""))[:8], text))
+                state = "ended with an error" if e.get("isApiErrorMessage") else "complete, this is the final reply" if stop in ("end_turn", "stop_sequence") else "Claude is still working"
+            elif stop == "tool_use":
+                state = "Claude is still working"
+        elif e.get("type") == "user" and _text(m.get("content")).startswith("[Request interrupted"):
+            state = "stopped by the user"
+        elif e.get("subtype") in ("away_summary", "local_command"):
+            recap = re.sub(r"</?local-command-\w+>", "", str(e.get("content") or "")).strip() or recap
+    end = max((e.get("timestamp") or "" for e in turn), default="")
+    out = ["# Latest turn", "", f"- State: {state}", f"- Started: {turn[0].get('timestamp', '') if turn else ''}", f"- Last event: {end}", f"- Tool calls in this turn: {calls}. Calls and results are in the session files.",
+           "", "## Started by", "", *asked, *(["## Recap or command output shown afterwards", "", recap, ""] if recap else []), "## Final reply" if state.startswith("complete") else "## Newest text", "", *([f"{said[-1][0]} · id {said[-1][1]}", "", said[-1][2]] if said else ["(no text yet)"])]
+    out += ["", "## Earlier texts of this turn", "", *[f"{t} · id {i}\n\n{x}\n" for t, i, x in said[:-1]]] if len(said) > 1 else []
+    return "\n".join(out) + "\n", state
+
+
 def _complete(text, written, results):
     """Claude Code deletes the output file of a foreground command when it ends, often before its last lines were read.
     The result in the transcript has them. Returns the completed text, or None if no result begins with what was read."""
@@ -897,7 +1008,7 @@ def stage(c, p):
                     raw = _gen_path(RAW, rel, g).read_bytes()
                     rows = [json.loads(x) for x in raw.splitlines() if x.startswith(b"{")]
                     events += [(e["uuid"], sid, p["name"], epoch(e["timestamp"]), time.time()) for e in rows
-                               if e.get("uuid") and e.get("timestamp") and e.get("type") in ("user", "assistant", "system")]
+                               if e.get("uuid") and e.get("timestamp") and (e.get("type") in ("user", "assistant", "system") or prompt_text(e) is not None)]
                     if len(rel.parts) == 2:
                         entries += rows
                     for e in rows:
@@ -948,6 +1059,13 @@ def stage(c, p):
             put(c, "running:" + sid, json.dumps(running))
             c.executemany("INSERT OR IGNORE INTO events(id,sid,project,ts,seen_at) VALUES(?,?,?,?,?)", events)
             docs["progress.md"] = text
+            page, state_of_turn = _latest(entries)
+            text, k = clean(page)
+            docs.update({k.replace("-0001", ""): v for k, v in _parts("latest", text).items()})        # a very long reply continues in latest-0002.md
+            for r in c.execute("SELECT path FROM detail WHERE sid=? AND path LIKE '%/latest-%'", (sid,)).fetchall():
+                docs.setdefault(Path(r["path"]).name, UNUSED)      # left over from an earlier, longer turn
+            first = next((prompt_text(e) for e in entries if prompt_text(e) is not None), "")
+            put(c, "about:" + sid, json.dumps({"state": state_of_turn, "title": " ".join(clean(first)[0].split())[:90]}))
             for name, text in docs.items():
                 path, data = f"{p['name']}/{code('s', sid)}/{name}", text.encode("utf-8", "replace")
                 write_atomic(OUTBOX / "detail" / path, data)
@@ -985,9 +1103,36 @@ def live_page(c, t, p):
     for s in c.execute("SELECT s.* FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? AND g.state='staged' ORDER BY s.last DESC LIMIT 15", (p["name"],)):
         run, k = json.loads(get(c, "running:" + s["sid"], "[]")), code("s", s["sid"])
         files = [r["path"] for r in c.execute("SELECT path FROM detail WHERE sid=? ORDER BY path", (s["sid"],))]
-        out += ["", f"## Session {k}", "", f"- Last event: {s['last'][:19].replace('T', ' ')} UTC",
+        out += ["", f"## Session {k}", "", f"- Last turn: {json.loads(get(c, 'about:' + s['sid'], '{}')).get('state', '')}", f"- Last event: {s['last'][:19].replace('T', ' ')} UTC",
                 f"- State: {'waiting for ' + ', '.join(run) if run else 'no call running'}", *[f"- {link}/{f}" for f in files]]
     return ("\n".join(out) + "\n").encode()
+
+
+def index_page(c, t, p):
+    """Every session of a project with stable links, so that an old conversation can be found without knowing its code."""
+    link = f"https://github.com/{t['repo']}/blob/{t['branch']}/{t['dir']}/{p['name']}"
+    out = [f"# {p['name']}: all sessions", "", "Newest first. The links stay the same when a session is continued.", "",
+           "| Session | Started (UTC) | Last event (UTC) | Prompts | Tools | Last turn | First prompt | Read |", "|" + " --- |" * 8]
+    for s in c.execute("SELECT s.*, g.state FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? ORDER BY s.last DESC", (p["name"],)):
+        k, a = code("s", s["sid"]), json.loads(get(c, "about:" + s["sid"], "{}"))
+        if s["state"] != "staged":
+            out.append(f"| {k} | | | | | not uploaded: {s['state'].replace('|', '/')} | | |")
+            continue
+        when = lambda x: (x or "")[:19].replace("T", " ")
+        title = re.sub(r"([|\\<>\[\]`*_#])", r"\\\1", a.get("title", ""))
+        out.append(f"| {k} | {when(s['started'])} | {when(s['last'])} | {s['prompts']} | {s['tools']} | {a.get('state', '')} | {title} | [latest turn]({link}/{k}/latest.md), [everything]({link}/{k}/session-0001.md), [folder]({link.replace('/blob/', '/tree/')}/{k}) |")
+    return ("\n".join(out) + "\n").encode()
+
+
+def latest_page(c, t, p):
+    """Always the newest turn of the project under one address."""
+    s = c.execute("SELECT s.sid FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? AND g.state='staged' ORDER BY s.last DESC", (p["name"],)).fetchone()
+    k = code("s", s["sid"]) if s else ""
+    f = OUTBOX / "detail" / p["name"] / k / "latest.md"
+    more = [Path(r["path"]).name for r in c.execute("SELECT path FROM detail WHERE sid=? AND path LIKE '%/latest-%' ORDER BY path", (s["sid"],))] if s else []
+    more = [x for x in more if (f.parent / x).read_text(encoding="utf-8") != UNUSED]
+    cont = f"**This page is only the first part of a long turn. It continues in {', '.join(f'[{x}]({k}/{x})' for x in more)}.**\n\n" if more else ""
+    return f"Session {k}. [All sessions](INDEX.md), [this session]({k}/session-0001.md), [live state](LIVE.md)\n\n{cont}".encode() + f.read_bytes() if s and f.exists() else None
 
 
 def sync_detail(c, t):
@@ -1006,6 +1151,8 @@ def sync_detail(c, t):
                 failed(c, key, "stage", ex, longest=120)
         ready += [(p, d) for d in c.execute(f"SELECT * FROM detail WHERE project=? AND {RELEASABLE} ORDER BY path", (p["name"],)).fetchall()
                   if p["mode"] == "auto" or d["approved_sha"] == d["sha"]]
+    last = {r["sid"]: r["last"] or "" for r in c.execute("SELECT sid, last FROM sessions")}
+    ready.sort(key=lambda x: last.get(x[1]["sid"], ""), reverse=True)      # old records that are uploaded again must not delay a running session
     since = time.time() - float(get(c, "batch_at", 0))
     if since < DETAIL_EVERY - INTERVAL / 2 or not due(c, "batch"):      # half a cycle early, or a hair's breadth costs a whole one
         return
@@ -1024,7 +1171,10 @@ def sync_detail(c, t):
         late = since > 120 and get(c, "live_late:" + p["name"])            # one more time after the last upload, with its delay
         if busy or late or any(d["project"] == p["name"] for d in rows.values()):
             pages.append(p["name"])
-            items[p["name"] + ("/LIVE.md" if t.get("primary", True) else f"/LIVE-{computer()}.md")] = live_page(c, t, p)
+            tail = "" if t.get("primary", True) else f"-{computer()}"
+            for name, page in (("LIVE", live_page(c, t, p)), ("INDEX", index_page(c, t, p)), ("LATEST", latest_page(c, t, p))):
+                if page:
+                    items[f"{p['name']}/{name}{tail}.md"] = page
     if not items:
         return
     put(c, "batch_at", time.time())

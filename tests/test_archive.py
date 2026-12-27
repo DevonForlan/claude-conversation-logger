@@ -305,7 +305,7 @@ class Detail(Base):
 
     def store(self, live=False):
         f = self.gh / "store.json"
-        return {k: (base64.b64decode(v["content"]).decode(), v["n"]) for k, v in json.loads(f.read_text()).items() if live or not k.endswith("LIVE.md")} if f.exists() else {}
+        return {k: (base64.b64decode(v["content"]).decode(), v["n"]) for k, v in json.loads(f.read_text()).items() if live or not k.endswith(("LIVE.md", "INDEX.md", "LATEST.md"))} if f.exists() else {}
 
     def text(self): return "".join(v[0] for k, v in sorted(self.store().items()) if "/session-" in k)
 
@@ -325,14 +325,14 @@ class Detail(Base):
         self.run_("once"); self.assertEqual(self.store(), st)                       # no duplicate uploads
         self.put(S + ".jsonl", prompt("PROMPT-2")); self.run_("once"); new = self.store()
         changed = [k for k in new if new[k] != st.get(k)]; self.assertIn("PROMPT-2", self.text())
-        self.assertEqual(sorted(k.split("/")[-1][:8] for k in changed), ["progress", "session-"])   # earlier parts untouched
+        self.assertEqual(sorted(k.split("/")[-1][:8] for k in changed), ["latest.m", "progress", "session-"])   # earlier parts untouched
         self.assertEqual(self.run_("verify-project", "demo").returncode, 0)
 
     def test_review_mode_and_expired_authorization_wait(self):
         S = "C--demo-project-a/s1.jsonl"; self.put(S, prompt("ONE"))
         for kw in ({"mode": "review"}, {"valid_until": "2020-01-01"}, {"authorized_by": ""}, {"authorization_ref": ""}):
             self.cfg(**kw); self.run_("once"); self.assertEqual(self.store(), {}, kw)
-        self.assertEqual(self.health()["detail"]["waiting_for_review"], 2)
+        self.assertEqual(self.health()["detail"]["waiting_for_review"], 3)
         self.run_("approve-project", "demo", "--reviewer", "me"); self.run_("once"); self.assertIn("ONE", self.text())
         self.put(S, prompt("TWO")); self.run_("once"); self.assertNotIn("TWO", self.text())         # new text needs a new approval
 
@@ -414,7 +414,7 @@ class Detail(Base):
 
     def test_new_session_of_an_approved_project_is_never_called_not_approved(self):
         (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True})); self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"
-        page = lambda: next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md"))
+        page = lambda: next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md")).split("## Coverage")[0]
         self.put("C--demo-project-a/s1.jsonl", line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": "fine"}))
         self.env["CC_ARCHIVE_DETAIL_EVERY"] = "3600"; self.run_("once"); con = sqlite3.connect(self.root / "state.db")
         con.execute("UPDATE detail SET synced_sha=''"); con.execute("INSERT OR REPLACE INTO kv VALUES('batch_at', ?)", (str(time.time()),)); con.commit()
@@ -432,11 +432,62 @@ class Detail(Base):
             con = sqlite3.connect(self.root / "state.db"); con.execute("INSERT OR REPLACE INTO kv VALUES('batch_at', ?)", (str(time.time() - 121),)); con.commit(); con.close()
             self.run_("once"); self.assertEqual(page()[1], n); self.assertIn("1 events, median", page()[0])
 
+    def said(self, text, stop="end_turn", n=0): return line("assistant", uuid=f"aaaaaaa{n}-1", ts=f"2026-01-01T00:00:{n:02d}Z", cwd="C:/demo/project-a", message={"stop_reason": stop, "content": [{"type": "text", "text": text}]})
+
+    def test_everything_the_user_saw_is_shown_and_nothing_else(self):
+        q = lambda text, **kw: line("attachment", uuid="bbbbbbbb-1", attachment={"type": "queued_command", "prompt": text, **kw})
+        self.put("C--demo-project-a/s1.jsonl", prompt("ASKED") + q("SENT-MEANWHILE", origin={"kind": "human"}, humanTurn=True) + q("HIDDEN-1", isMeta=True)
+                 + line("user", isMeta=True, message={"content": "HIDDEN-2"}) + line("user", origin={"kind": "task-notification"}, message={"content": "TASK-ENDED"})
+                 + self.said("REPLY", n=3) + line("system", subtype="turn_duration", durationMs=12345) + line("system", subtype="away_summary", content="RECAP-TEXT"))
+        self.run_("once"); t = self.text(); every = "".join(v[0] for v in self.store(True).values())
+        self.assertIn("### User (sent while Claude was working) · 2026-01-01T00:00:00Z · id bbbbbbbb\n\nSENT-MEANWHILE", t); self.assertNotIn("HIDDEN", every)
+        for m in ("#### Notice: task-notification", "Turn ended after 12.3 s", "### Claude · 2026-01-01T00:00:03Z · id aaaaaaa3", "#### Recap shown by Claude Code"): self.assertIn(m, t)
+        self.assertIn("- Prompts: 2", every); self.assertEqual(t.count("### User"), 2)
+
+    def test_latest_turn_is_complete_and_has_one_address(self):
+        S, st = "C--demo-project-a/s1.jsonl", lambda name: next(v[0] for k, v in self.store(True).items() if k.endswith("demo/" + name)); long = "\n".join(f"{i}. step {i}" for i in range(30000))
+        self.put(S, prompt("FIRST") + self.said("ANSWER-1")); self.run_("once"); self.assertIn("ANSWER-1", st("LATEST.md"))
+        self.put(S, prompt("SECOND") + self.said("CHECKING", "tool_use", 1)); self.run_("once"); page = st("LATEST.md")
+        self.assertIn("- State: Claude is still working", page); self.assertNotIn("## Final reply", page); self.assertNotIn("ANSWER-1", page)
+        self.put(S, self.said(long, n=2)); self.run_("once"); files = {k.split("/")[-1]: v[0] for k, v in self.store().items()}
+        self.assertIn("complete, this is the final reply", st("LATEST.md")); whole = files.pop("latest.md") + "".join(v for k, v in sorted(files.items()) if k.startswith("latest-")); self.assertIn(long, whole); self.assertIn("CHECKING", whole)
+        self.put(S, prompt("<command-name>/recap</command-name>") + line("system", subtype="local_command", content="<local-command-stdout>RECAP-1</local-command-stdout>")); self.run_("once"); page = st("LATEST.md")
+        self.assertIn("## Final reply", page); self.assertIn("\n\nRECAP-1\n", page); self.assertIn("SECOND", page)
+        self.assertIn("It continues in [latest-0002.md]", page)
+        page = st("INDEX.md"); self.assertIn("| 3 | 0 | complete, this is the final reply | FIRST | [latest turn](https://github.com/o/r/blob/main/s/demo/", page)
+
+    def test_continuation_of_an_older_turn_is_emptied(self):
+        S = "C--demo-project-a/s1.jsonl"; self.put(S, prompt("ONE") + self.said("x\n" * 150000)); self.run_("once"); self.put(S, prompt("TWO") + self.said("SHORT", n=1)); self.run_("once")
+        f = {k.split("/")[-1]: v[0] for k, v in self.store(True).items()}; self.assertIn("SHORT", f["LATEST.md"]); self.assertNotIn("continues in", f["LATEST.md"]); self.assertIn("does not need this page", f["latest-0002.md"])
+
+    def test_coverage_counts_every_session(self):
+        (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True})); self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"
+        n = lambda t: line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": t}); page = lambda: next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md")).split("## Coverage")[1]
+        self.put("C--demo-project-a/s1.jsonl", n("fine")); self.put("C--demo-project-a/s2.jsonl", n("ClientCorp")); self.put("C--else/s3.jsonl", prompt("old and not approved")); self.run_("once"); p = page()
+        for m in ("of all recorded sessions: 1 of 3 (33%)", "may be uploaded: 1 of 1 (100%)", "verified | 1 |", "stays on this computer | 1 |", "only anonymous status | 1 |"): self.assertIn(m, p)
+
+    def test_authorization_taken_back_stops_uploads(self):
+        S = "C--demo-project-a/s1.jsonl"; self.put(S, prompt("BEFORE")); self.run_("once"); self.assertIn("BEFORE", self.text())
+        (self.root / "sync_projects.json").write_text(json.dumps({"projects": []})); self.put(S, prompt("AFTER-1")); self.run_("once")
+        self.cfg(mode="review"); self.put(S, prompt("AFTER-2")); self.run_("once"); self.assertNotIn("AFTER", "".join(v[0] for v in self.store(True).values()))
+        self.cfg(); self.run_("once"); t = self.text(); self.assertEqual([t.count(x) for x in ("BEFORE", "AFTER-1", "AFTER-2")], [1, 1, 1])    # approved again: complete, no duplicates
+
+    def test_new_rendering_rules_apply_to_old_records(self):
+        S = "C--demo-project-a/s1.jsonl"; self.put(S, prompt("ONE")); self.run_("once"); md = next((self.root / "md").rglob("s1*.md")); right = md.read_bytes(); md.write_bytes(b"old rendering\n")
+        con = sqlite3.connect(self.root / "state.db"); con.execute("PRAGMA user_version=1"); con.execute("UPDATE files SET md_off=14"); con.execute("UPDATE staged SET mark=''"); con.commit(); con.close()
+        self.run_("once"); self.assertEqual(md.read_bytes(), right); self.put(S, prompt("TWO")); self.run_("once"); t = self.text(); self.assertEqual((t.count("ONE"), t.count("TWO"), t.count("old rendering")), (1, 1, 0))
+
+    def test_running_session_goes_before_old_records(self):
+        n = lambda t, ts: line("user", ts=ts, cwd="C:/demo/project-a", message={"content": t})
+        for i in range(40): self.put(f"C--demo-project-a/old{i}.jsonl", n("OLD", "2026-01-01T00:00:00Z"))
+        self.put("C--demo-project-a/zz.jsonl", n("RUNNING", iso())); self.run_("once")
+        t = self.text(); self.assertIn("RUNNING", t); self.assertLess(t.count("OLD"), 40)            # 100 files per commit, 123 are waiting
+
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")
         rows = [x.split(",") for x in (self.root / "status/metrics.csv").read_text().splitlines()]
         self.assertEqual(len(rows), 3); self.assertTrue(all(len(x) == len(rows[0]) for x in rows)); self.assertGreater(float(rows[2][rows[0].index("memory_mb")]), 1)
-        self.assertEqual(rows[2][rows[0].index("uploaded")], "2")
+        self.assertEqual(rows[2][rows[0].index("uploaded")], "3")
 
     def test_background_output_is_archived_while_it_grows(self):
         self.put("C--demo-project-a/s1.jsonl", prompt("x")); o = Path(self.env["CC_ARCHIVE_TASKS"]) / "h/s1/tasks/b1.output"; o.parent.mkdir(parents=True)
