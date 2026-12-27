@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-27.2
+- Every start of the worker is written to `computers/CODE-starts.md` with the time of the Windows sign-in and what started it. The next normal sign-in proves the automatic start without a separate test.
+- Every hour all uploaded files are compared with GitHub again. A file changed there is uploaded again; a file removed there is only counted, because a person may have removed it on purpose.
+
 ## 2026-12-27.1
 - Fixed: a message sent while Claude was still working was missing in the readable record (Claude Code stores it as an attachment). Old records were rendered again.
 - Fixed: notices of background tasks were shown and counted as prompts of the user. Context that Claude Code adds for the model only is no longer uploaded.

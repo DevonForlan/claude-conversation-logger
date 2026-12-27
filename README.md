@@ -47,6 +47,7 @@ For every project with automatic sync:
 - `LATEST.md`: the newest turn, with the complete final reply. Always the same address.
 - `INDEX.md`: all sessions with links that do not change.
 - `LIVE.md`: what is running now, and the measured delay.
+- `../computers/CODE-starts.md`: starts of the logger on a computer, and whether a Windows sign-in started it.
 - `CODE/session-0001.md`: the complete conversation of a session. Long ones continue in `session-0002.md`.
 
 `python tools/coverage.py out.json` compares every session that may be uploaded with a fresh clone of the repository.

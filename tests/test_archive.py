@@ -33,6 +33,9 @@ elif "PATCH" in a:
     json.dump(s, open(store, "w")); open(d + "/commits", "a").write("x"); print("{}")
 elif "/git/ref/" in a[-1]: print(json.dumps({"object": {"sha": "H"}}))
 elif "/git/commits/" in a[-1]: print(json.dumps({"sha": "H", "tree": {"sha": "T"}, "committer": {"date": "2026-01-01T00:00:00Z"}}))
+elif "/git/trees/" in a[-1]:
+    root = a[-1].split("git/trees/")[0] + "contents/" + a[-1].split(":")[1].split("?")[0].replace("%2F", "/") + "/"
+    print(json.dumps({"truncated": False, "tree": [{"path": k[len(root):], "sha": v["sha"]} for k, v in s.items() if k.startswith(root)]}))
 elif "/commits?" in a[-1]: print(json.dumps([{"sha": "c0ffee"}]))
 else:
     path = a[-1].split("?")[0]
@@ -482,6 +485,18 @@ class Detail(Base):
         for i in range(40): self.put(f"C--demo-project-a/old{i}.jsonl", n("OLD", "2026-01-01T00:00:00Z"))
         self.put("C--demo-project-a/zz.jsonl", n("RUNNING", iso())); self.run_("once")
         t = self.text(); self.assertIn("RUNNING", t); self.assertLess(t.count("OLD"), 40)            # 100 files per commit, 123 are waiting
+
+    def test_changed_file_is_repaired_and_removed_file_stays_removed(self):
+        for i in (1, 2): self.put(f"C--demo-project-a/s{i}.jsonl", prompt(f"TEXT-{i}"))
+        self.run_("once"); f = self.gh / "store.json"; s = json.loads(f.read_text()); k = sorted(x for x in s if "/session-" in x)
+        was = self.store()[k[0]][0]; s[k[0]].update(sha="0", content=base64.b64encode(b"damaged").decode()); del s[k[1]]; f.write_text(json.dumps(s))
+        self.env["CC_ARCHIVE_AUDIT_EVERY"] = "0"; self.run_("once"); st = self.store(); self.assertEqual(st[k[0]][0], was); self.assertNotIn(k[1], st)
+        con = sqlite3.connect(self.root / "state.db"); a = json.loads(con.execute("SELECT value FROM kv WHERE key='audit'").fetchone()[0]); con.close(); self.assertEqual((a["same"], a["repaired"], a["removed"]), (4, 1, 1))
+
+    def test_only_a_start_by_the_sign_in_counts(self):
+        code = f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r}); import cc_archive as a; r = lambda s, t: dict(signin=1000.0, start=1000.0 + s, trigger=t, claude=0, version='1'); " \
+               "print([b'VERIFIED' in a.starts_page([x]) for x in (r(20, True), r(20, False), r(9000, True))], a.signed_in_at() > 1e9)"
+        r = subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True); self.assertEqual(r.stdout.strip(), "[True, False, False] True", r.stderr)
 
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")

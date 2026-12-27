@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.27.1"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.27.2"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 11                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -41,6 +41,7 @@ DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 30)    # one c
 PART = 200_000                                            # bytes; only the last part of a session is uploaded again
 MAX_FILES, MAX_BYTES = 100, 4_000_000                      # per commit
 FINISH_S = float(os.environ.get("CC_ARCHIVE_FINISH_S") or 600)
+AUDIT_EVERY = float(os.environ.get("CC_ARCHIVE_AUDIT_EVERY") or 3600)
 INDEX_NAME = "SESSION_STATUS.md"
 MAX_BACKOFF = 3600
 TAIL = 4096
@@ -642,11 +643,12 @@ def coverage(c, projects):
             "full" if all_ and all_ == same else "open" if mode == "auto" else "person"
         n[k] += 1
         folders.setdefault(s["project"], set()).add(k)
-    total, fit = sum(n.values()), n["full"] + n["open"]
+    total, fit, seen = sum(n.values()), n["full"] + n["open"], json.loads(get(c, "audit", "{}"))
     share = lambda a, b: f"{a} of {b} ({100 * a / b:.0f}%)" if b else "none"
     return ["## Coverage", "", "All sessions recorded on this computer. \"Full\" = every file of the session was read back from GitHub and is identical to the released local version (secrets masked).", "",
             f"- Full record on GitHub, of all recorded sessions: {share(n['full'], total)}", f"- Full record on GitHub, of the sessions that may be uploaded: {share(n['full'], fit)}",
-            f"- Projects (working folders) with at least one full record: {share(sum('full' in v for v in folders.values()), len(folders))}", "",
+            f"- Projects (working folders) with at least one full record: {share(sum('full' in v for v in folders.values()), len(folders))}",
+            *([f"- Checked again on GitHub at {seen['at']} (every {AUDIT_EVERY / 60:g} minutes while awake): {seen['same']} files identical, {seen['repaired']} changed there and uploaded again, {seen['removed']} removed there by someone and not uploaded again"] if seen else []), "",
             "| Sessions | Number |", "| --- | --- |", *[f"| {COVER[k]} | {v} |" for k, v in n.items()]]
 
 
@@ -761,12 +763,109 @@ def publish_computer(c, h):
         failed(c, key, "computer", ex, longest=600)
 
 
+# ---------------------------------------------------------------- evidence that the worker starts after a Windows sign-in
+def signed_in_at():
+    """Time of the last sign-in of this Windows session. Waking up and unlocking do not change it."""
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+
+        class Info(ctypes.Structure):
+            _fields_ = [("State", ctypes.c_int), ("SessionId", w.DWORD), ("traffic", w.DWORD * 6), ("station", w.WCHAR * 32), ("domain", w.WCHAR * 17),
+                        ("user", w.WCHAR * 21), ("connect", ctypes.c_longlong), ("disconnect", ctypes.c_longlong), ("input", ctypes.c_longlong), ("logon", ctypes.c_longlong), ("now", ctypes.c_longlong)]
+        buf, n, api = ctypes.POINTER(Info)(), w.DWORD(), ctypes.WinDLL("wtsapi32")
+        if not api.WTSQuerySessionInformationW(None, w.DWORD(0xFFFFFFFF), 24, ctypes.byref(buf), ctypes.byref(n)):
+            return 0.0
+        t = buf.contents.logon / 1e7 - 11644473600
+        api.WTSFreeMemory(buf)
+        return max(t, 0.0)
+    except Exception:
+        return 0.0
+
+
+def started_by_sign_in(since):
+    """Windows writes event 119 only when the sign-in trigger of a task has fired. A start by hand or by the watchdog has other events."""
+    q = f"*[System[(EventID=119) and TimeCreated[timediff(@SystemTime) <= {int((time.time() - since) * 1000)}]] and EventData[Data[@Name='TaskName']='\\ClaudeArchiveWorker']]"
+    r = subprocess.run(["wevtutil", "qe", "Microsoft-Windows-TaskScheduler/Operational", "/q:" + q, "/c:1", "/rd:true", "/f:xml"], capture_output=True, timeout=30, creationflags=NOWIN)
+    return r.returncode == 0 and b"<Event" in r.stdout
+
+
+def note_start(c):
+    """One row per start of the worker, so that the next normal sign-in proves itself without anyone checking."""
+    if os.name != "nt" or os.environ.get("CC_ARCHIVE_SRC"):       # not for tests
+        return
+    began, sign = time.time(), signed_in_at()
+    r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq claude.exe", "/NH", "/FO", "CSV"], capture_output=True, timeout=30, creationflags=NOWIN)
+    rows = json.loads(get(c, "starts", "[]"))
+    rows.append({"signin": sign, "start": began, "trigger": started_by_sign_in(began - 180), "claude": r.stdout.lower().count(b'"claude.exe"'), "version": VERSION})
+    put(c, "starts", json.dumps(rows[-20:]))
+    c.commit()
+
+
+def starts_page(rows):
+    utc = lambda t: dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if t else "unknown"
+    good = [x for x in rows if x["trigger"] and 0 <= x["start"] - x["signin"] <= 300]
+    out = ["# Starts of the logger on this computer", "", f"- Start after a Windows sign-in: **{'VERIFIED, ' + utc(good[-1]['start']) + ' UTC' if good else 'not observed yet'}**",
+           "- It counts only if the Windows event log shows that the sign-in trigger started the task, within 5 minutes after the sign-in.",
+           "- This page was read back from GitHub by the worker of the last row.", "",
+           "| Signed in (UTC) | Logger started (UTC) | Seconds later | Started by | Claude Code programs open then | Version |", "|" + " --- |" * 6]
+    out += [f"| {utc(x['signin'])} | {utc(x['start'])} | {x['start'] - x['signin']:.0f} | {'sign-in' if x['trigger'] else 'watchdog, installation or by hand'} | {x['claude']} | {x['version']} |" for x in reversed(rows)]
+    return ("\n".join(out) + "\n").encode()
+
+
+def publish_starts(c, t):
+    rows, key = get(c, "starts", "[]"), "starts"
+    if not t.get("status_index") or rows in ("[]", get(c, "starts_sent")) or not due(c, key):
+        return
+    try:
+        push_batch(t, {f"computers/{computer()}-starts.md": starts_page(json.loads(rows))})
+        put(c, "starts_sent", rows)
+        succeeded(c, key, "starts")
+        c.commit()
+    except Exception as ex:
+        c.rollback()
+        failed(c, key, "starts", ex, longest=600)
+
+
+def audit(c, t):
+    """Look again at everything uploaded. A file that was changed on GitHub is uploaded again. A file that was removed there stays
+    removed, because a person may have done it on purpose; it is only counted."""
+    key = "audit"
+    names = [r[0] for r in c.execute("SELECT DISTINCT project FROM detail WHERE synced_sha<>''")]
+    if not names or time.time() - float(get(c, "audit_at", 0)) < AUDIT_EVERY or not due(c, key):
+        return
+    try:
+        blob, n = (lambda d: hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()), {"same": 0, "repaired": 0, "removed": 0}
+        for name in names:
+            tree = gh_api(f"repos/{t['repo']}/git/trees/{t['branch']}:{t['dir']}%2F{name}?recursive=1")
+            if tree.get("truncated"):
+                raise RuntimeError("list of files is too long for one request")
+            there = {f"{name}/{f['path']}": f["sha"] for f in tree["tree"]}
+            for d in c.execute("SELECT path, sha FROM detail WHERE project=? AND sha=synced_sha", (name,)).fetchall():
+                data = (OUTBOX / "detail" / d["path"]).read_bytes()
+                if hashlib.sha256(data).hexdigest() != d["sha"]:
+                    continue
+                k = "removed" if d["path"] not in there else "same" if there[d["path"]] == blob(data) else "repaired"
+                n[k] += 1
+                if k == "repaired":
+                    c.execute("UPDATE detail SET synced_sha='' WHERE path=?", (d["path"],))
+        put(c, "audit", json.dumps({"at": now()[:16].replace("T", " "), **n}))
+        put(c, "audit_at", time.time())
+        succeeded(c, key, "audit")
+        c.commit()
+    except Exception as ex:
+        c.rollback()
+        failed(c, key, "audit", ex, longest=600)
+
+
 def sync(c):
     cfg = ROOT / "sync_target.json"
     if not cfg.exists():
         return
     t = json.loads(cfg.read_text(encoding="utf-8"))
+    audit(c, t)
     sync_detail(c, t)
+    publish_starts(c, t)
     publish_index(c, t)                                      # after the records, so that it can name their state
     for row in c.execute("SELECT * FROM outbox WHERE state='approved'").fetchall():
         name, key, f = row["name"], "sync:" + row["name"], OUTBOX / "approved" / row["name"]
@@ -1353,6 +1452,11 @@ def worker():
     if not lock.acquire():
         return
     c, full_at = db(), 0.0
+    try:
+        note_start(c)
+    except Exception as ex:
+        c.rollback()
+        log_error("starts", ex)
     while True:
         began = time.time()
         try:
