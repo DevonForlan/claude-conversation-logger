@@ -1,5 +1,5 @@
 """Isolated tests: temporary folders and a fake `gh`. Nothing here touches real sessions or the network."""
-import base64, hashlib, json, os, subprocess, sys, tempfile, threading, time, unittest
+import base64, hashlib, json, os, sqlite3, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -407,10 +407,30 @@ class Detail(Base):
 
     def test_index_says_why_there_is_no_detail(self):
         (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True})); n = lambda t: line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": t})
-        self.put("C--demo-project-a/s1.jsonl", n("fine")); self.put("C--demo-project-a/s2.jsonl", n("ClientCorp")); self.put("C--else/s3.jsonl", n("SECRET-NAME")); self.run_("once")
-        self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"; time.sleep(0.05); self.run_("once"); p = next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md"))
+        self.put("C--demo-project-a/s1.jsonl", n("fine")); self.put("C--demo-project-a/s2.jsonl", n("ClientCorp")); self.put("C--else/s3.jsonl", n("SECRET-NAME")); self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"; self.run_("once")
+        p = next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md"))
         for m in ("yes: automatic", "no: held for review", "no: project not approved"): self.assertIn(m, p)
         self.assertNotIn("SECRET-NAME", p)
+
+    def test_new_session_of_an_approved_project_is_never_called_not_approved(self):
+        (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True})); self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"
+        page = lambda: next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md"))
+        self.put("C--demo-project-a/s1.jsonl", line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": "fine"}))
+        self.env["CC_ARCHIVE_DETAIL_EVERY"] = "3600"; self.run_("once"); con = sqlite3.connect(self.root / "state.db")
+        con.execute("UPDATE detail SET synced_sha=''"); con.execute("INSERT OR REPLACE INTO kv VALUES('batch_at', ?)", (str(time.time()),)); con.commit()
+        self.run_("once"); self.assertIn("not yet: first upload has not finished", page()); self.assertNotIn("not approved", page())
+        con.execute("DELETE FROM staged"); con.execute("INSERT OR REPLACE INTO fails VALUES('stage:demo', 1, ?, 'x')", (time.time() + 999,)); con.commit()
+        self.run_("once"); self.assertIn("not yet: new session, is being prepared", page()); self.assertIn("| complete records, automatic |", page())
+        con.execute("DELETE FROM fails"); con.commit(); con.close()
+        self.env["CC_ARCHIVE_DETAIL_EVERY"] = "0"; self.run_("once"); self.assertIn("yes: automatic", page())
+
+    def test_live_page_gets_the_delay_of_the_last_upload(self):
+        self.run_("once"); time.sleep(1.1)                    # events are measured from the first run on
+        page = lambda: next(v for k, v in self.store(True).items() if k.endswith("LIVE.md")); self.put("C--demo-project-a/s1.jsonl", line("user", ts=iso(), uuid="u1", timestamp=iso(), message={"content": "fine"}, cwd="C:/demo/project-a"))
+        self.run_("once"); self.assertIn("nothing measured yet; 1 more", page()[0]); self.run_("once"); self.assertEqual(page()[1], 1)
+        for n in (2, 2):                                   # once more after two quiet minutes, then never again
+            con = sqlite3.connect(self.root / "state.db"); con.execute("INSERT OR REPLACE INTO kv VALUES('batch_at', ?)", (str(time.time() - 121),)); con.commit(); con.close()
+            self.run_("once"); self.assertEqual(page()[1], n); self.assertIn("1 events, median", page()[0])
 
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")

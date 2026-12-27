@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-27
+- Fixed: `SESSION_STATUS.md` said "project not approved" for up to about two minutes for a new session of an approved project. It now says "not yet" until the first upload is confirmed.
+- Fixed: `LIVE.md` showed an empty delay after a first upload. The page is written once more after the last upload, with the measured delay.
+
 ## 2026-12-24
 - New `COMPUTERS.md`: version, program checksum and health of every computer, and the last upload of an old hook. Two computers can share one repository.
 - `SESSION_STATUS.md` shows the upload scope and the end of the approval for every project.

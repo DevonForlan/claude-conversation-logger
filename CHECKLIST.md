@@ -25,11 +25,12 @@ Done and tested:
 - [x] Version and health per computer, upload scope per project
 - [x] Killed worker and outage repeated with the final version
 - [x] Real usage limits, API errors and compactions are archived completely
+- [x] VS Code session in the approved test project synced automatically; ChatGPT read it ([159014](https://github.com/DevonForlan/claude-conversation-logs/blob/main/cc-status/logger-e2e/159014/session-0001.md), 2026-12-27)
+- [x] Status page no longer calls a new session of an approved project "not approved"
 
 Open:
 
-- [ ] Automatic start after signing in to Windows: configured, needs one sign-out
-- [ ] VS Code session in the approved test project syncs automatically: needs the owner
+- [ ] Automatic start after signing in to Windows: configured, needs one sign-out (not done yet on 2026-12-27)
 - [ ] Second computer: replace the old hook, which uploads without the filter of this logger, and install this version
 - [ ] Automatic sync of real projects: needs authorization under company policy
 - [x] Restricted diagnostics task: anonymised progress page on GitHub

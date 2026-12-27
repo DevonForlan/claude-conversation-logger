@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.24"                                    # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.27"                                    # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 9                                                # raise when counting or staging rules change: everything is recomputed
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -544,19 +544,40 @@ def session_row(s):
 COLS = "Last activity (UTC) | State | Prompts | Tools | Tool errors | API errors | Compactions | Subagents | Tasks done"
 
 
-def detail_state(c, sid, modes):
+def in_project(p, folder):
+    """Claude Code names a session's folder after the path. Staging checks the working folders exactly."""
+    enc = re.sub(r"[^A-Za-z0-9]", "-", p["path"].replace("\\", "/").rstrip("/")).lower()
+    return folder.lower() == enc or folder.lower().startswith(enc + "-")
+
+
+def owners(c, projects):
+    """Project of every session, also of a new one that has not been staged yet."""
+    out = {}
+    for r in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl'"):
+        parts = Path(r["rel"]).parts
+        if len(parts) == 2:
+            out.update({Path(parts[1]).stem: p["name"] for p in projects if in_project(p, parts[0])})
+    out.update({r["sid"]: r["project"] for r in c.execute("SELECT sid, project FROM staged")})
+    return out
+
+
+def detail_state(c, sid, modes, owner):
     """Fixed texts only, so that a reader can tell a policy decision from a fault."""
     r = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
-    if not r or r["project"] not in modes:
+    if owner not in modes:
         return "no: project not approved for upload"
+    if not r:
+        return "not yet: new session, is being prepared"
     if r["state"].startswith("waiting"):
         return "not yet: nothing recorded"
     if r["state"] != "staged":
         return "no: held for review, may contain restricted content"
-    if modes[r["project"]] == "auto":
-        return "yes: automatic"
-    left = c.execute("SELECT COUNT(*) FROM detail WHERE sid=? AND approved_sha<>sha", (sid,)).fetchone()[0]
-    return "waiting for a person's approval" if left else "yes: approved"
+    auto = modes[owner] == "auto"
+    if not auto and c.execute("SELECT 1 FROM detail WHERE sid=? AND approved_sha<>sha", (sid,)).fetchone():
+        return "waiting for a person's approval"
+    if not c.execute("SELECT 1 FROM detail WHERE sid=? AND synced_sha<>''", (sid,)).fetchone():
+        return "not yet: first upload has not finished"
+    return "yes: automatic" if auto else "yes: approved"
 
 
 def publish_index(c, t):
@@ -569,12 +590,12 @@ def publish_index(c, t):
         return
     rows, projects, per = [], {p["name"]: p for p in sync_projects()}, {}
     modes = {n: p["mode"] for n, p in projects.items()}
-    belongs = {r["sid"]: (r["project"], r["state"]) for r in c.execute("SELECT sid, project, state FROM staged")}
+    belongs, states = owners(c, projects.values()), {r["sid"]: r["state"] for r in c.execute("SELECT sid, state FROM staged")}
     for s in c.execute("SELECT * FROM sessions ORDER BY last DESC"):
         last, cells = session_row(s)
         if last > time.time() - INDEX_DAYS * 86400:
-            rows.append("| " + " | ".join(map(str, [code("s", s["sid"]), code("p", s["project"]), *cells, detail_state(c, s["sid"], modes)])) + " |")
-            name, state = belongs.get(s["sid"], ("", ""))
+            rows.append("| " + " | ".join(map(str, [code("s", s["sid"]), code("p", s["project"]), *cells, detail_state(c, s["sid"], modes, belongs.get(s["sid"]))])) + " |")
+            name, state = belongs.get(s["sid"], ""), states.get(s["sid"], "")
             x = per.setdefault(code("p", s["project"]), {"names": set(), "n": 0, "held": 0})
             x["names"] |= {name} & set(projects)
             x["n"] += 1
@@ -669,8 +690,8 @@ def sync(c):
     if not cfg.exists():
         return
     t = json.loads(cfg.read_text(encoding="utf-8"))
-    publish_index(c, t)
     sync_detail(c, t)
+    publish_index(c, t)                                      # after the records, so that it can name their state
     for row in c.execute("SELECT * FROM outbox WHERE state='approved'").fetchall():
         name, key, f = row["name"], "sync:" + row["name"], OUTBOX / "approved" / row["name"]
         if not due(c, key):
@@ -855,11 +876,10 @@ def _complete(text, written, results):
 
 
 def stage(c, p):
-    enc = re.sub(r"[^A-Za-z0-9]", "-", p["path"].replace("\\", "/").rstrip("/"))
     terms = restricted_terms()
     for row in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl'").fetchall():
         parts = Path(row["rel"]).parts
-        if len(parts) != 2 or not (parts[0].lower() == enc.lower() or parts[0].lower().startswith(enc.lower() + "-")):
+        if len(parts) != 2 or not in_project(p, parts[0]):
             continue
         sid = Path(row["rel"]).stem
         own = c.execute("SELECT * FROM files WHERE rel=? OR rel LIKE ? ORDER BY rel", (row["rel"], f"{parts[0]}/{sid}/%")).fetchall()
@@ -955,9 +975,11 @@ def latency(c, since, project=None):
 def live_page(c, t, p):
     """Entry page of a project: state of every session and a direct link to every file."""
     link, l = f"https://github.com/{t['repo']}/blob/{t['branch']}/{t['dir']}", latency(c, time.time() - 3600, p["name"])
-    out = [f"# {p['name']}: live record", "", f"- Last checked: {now()}", "- New events are looked for every "
+    delay = f"{l['events'] - l['waiting']} events, median {l['p50_s']} s, 95% within {l['p95_s']} s, longest {l['max_s']} s" if l["max_s"] != "" else "nothing measured yet"
+    late = f"; {l['waiting']} more events are measured after this upload" if l["waiting"] else ""
+    out = [f"# {p['name']}: live record", "", f"- Page written: {now()}. The upload ends some seconds later, so do not measure the delay with this time.", "- New events are looked for every "
            f"{INTERVAL:g} s and uploaded at most every {DETAIL_EVERY:g} s, also while Claude Code is still working.",
-           f"- Last hour, time from event to readable here: {l['events']} events, median {l['p50_s']} s, 95% within {l['p95_s']} s, longest {l['max_s']} s (the newest events are added next time)"]
+           f"- Last hour, time from event to readable here: {delay}{late}"]
     for h in c.execute("SELECT sid, state FROM staged WHERE project=? AND state LIKE 'held%' ORDER BY at DESC", (p["name"],)):
         out.append(f"- Not uploaded, waits for a person: session {code('s', h['sid'])}, {h['state'][6:]}")
     for s in c.execute("SELECT s.* FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? AND g.state='staged' ORDER BY s.last DESC LIMIT 15", (p["name"],)):
@@ -987,7 +1009,7 @@ def sync_detail(c, t):
     since = time.time() - float(get(c, "batch_at", 0))
     if since < DETAIL_EVERY - INTERVAL / 2 or not due(c, "batch"):      # half a cycle early, or a hair's breadth costs a whole one
         return
-    items, rows, size = {}, {}, 0
+    items, rows, size, pages = {}, {}, 0, []
     for p, d in ready:
         if d["path"] in items or len(items) >= MAX_FILES or (items and size + d["bytes"] > MAX_BYTES):
             continue
@@ -999,7 +1021,9 @@ def sync_detail(c, t):
     for p in {p["name"]: p for p in projects if p["mode"] == "auto"}.values():
         sids = [r["sid"] for r in c.execute("SELECT sid FROM staged WHERE project=? AND state='staged'", (p["name"],))]
         busy = since > 120 and any(get(c, "running:" + x, "[]") != "[]" and epoch(c.execute("SELECT last FROM sessions WHERE sid=?", (x,)).fetchone()["last"]) > time.time() - 3600 for x in sids)
-        if busy or any(d["project"] == p["name"] for d in rows.values()):
+        late = since > 120 and get(c, "live_late:" + p["name"])            # one more time after the last upload, with its delay
+        if busy or late or any(d["project"] == p["name"] for d in rows.values()):
+            pages.append(p["name"])
             items[p["name"] + ("/LIVE.md" if t.get("primary", True) else f"/LIVE-{computer()}.md")] = live_page(c, t, p)
     if not items:
         return
@@ -1009,6 +1033,8 @@ def sync_detail(c, t):
         for path, d in rows.items():
             c.execute("UPDATE detail SET synced_sha=?, commit_sha=?, verified_at=? WHERE path=?", (d["sha"], commit, now(), path))
             c.execute("DELETE FROM fails WHERE key=?", ("detail:" + path,))
+        for name in pages:
+            put(c, "live_late:" + name, "1" if any(d["project"] == name for d in rows.values()) else "")
         for sid in {d["sid"] for d in rows.values()}:
             if not c.execute("SELECT 1 FROM detail WHERE sid=? AND sha<>synced_sha", (sid,)).fetchone():
                 c.execute("UPDATE events SET committed_at=?, synced_at=?, commit_sha=? WHERE sid=? AND synced_at IS NULL", (committed, time.time(), commit, sid))
