@@ -131,7 +131,8 @@ def main():
                 for k, v in r.items():
                     row[k] += v
             main_ = parts[0][1]
-            replies = [words(e["message"]["content"]) for e in main_ if e.get("type") == "assistant" and words((e.get("message") or {}).get("content"))]
+            begins = max((i for i, e in enumerate(main_) if e.get("type") == "user" and a.prompt_text(e) is not None and not a.prompt_text(e).startswith(("[Request interrupted", "<command-"))), default=0)
+            replies = [words(e["message"]["content"]) for e in main_[begins:] if e.get("type") == "assistant" and words((e.get("message") or {}).get("content"))]
             latest = "".join(x.read_text(encoding="utf-8") for x in sorted(folder.glob("latest*.md"), key=lambda x: (x.stem != "latest", x.stem)))
             row["last_reply_complete"] = any(a.clean(x)[0].strip() in latest for x in [replies[-1], *newest]) if replies else None      # the session may have gone on meanwhile
             row["turns"] = sum(any(k.startswith("prompt") for k, _ in visible(e)) and not e.get("origin", {}).get("kind", "human") != "human" for e in main_)

@@ -498,6 +498,10 @@ class Detail(Base):
                "print([b'VERIFIED' in a.starts_page([x]) for x in (r(20, True), r(20, False), r(9000, True))], a.signed_in_at() > 1e9)"
         r = subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True); self.assertEqual(r.stdout.strip(), "[True, False, False] True", r.stderr)
 
+    def test_hidden_reasoning_is_no_event(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("x") + line("assistant", uuid="t1", ts=iso(), message={"content": [{"type": "thinking", "thinking": "HIDDEN"}]}) + line("assistant", uuid="t2", ts=iso(), message={"content": [{"type": "text", "text": "SHOWN"}]}))
+        self.run_("once"); con = sqlite3.connect(self.root / "state.db"); ids = [r[0] for r in con.execute("SELECT id FROM events")]; con.close(); self.assertEqual(ids, ["t2"]); self.assertNotIn("HIDDEN", self.text())
+
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")
         rows = [x.split(",") for x in (self.root / "status/metrics.csv").read_text().splitlines()]

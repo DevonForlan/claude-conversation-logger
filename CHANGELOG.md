@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-27.3
+- The delay no longer counts hidden reasoning. It is never uploaded, and Claude Code saves it late with the time at which it began (seen: 48 s), so it looked like a slow upload.
+
 ## 2026-12-27.2
 - Every start of the worker is written to `computers/CODE-starts.md` with the time of the Windows sign-in and what started it. The next normal sign-in proves the automatic start without a separate test.
 - Every hour all uploaded files are compared with GitHub again. A file changed there is uploaded again; a file removed there is only counted, because a person may have removed it on purpose.

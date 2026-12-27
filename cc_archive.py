@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.27.2"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.27.3"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 11                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -210,6 +210,12 @@ def prompt_text(e):
         return None
     text = _text(blocks)
     return None if text.startswith("<local-command-") else text
+
+
+def only_thinking(e):
+    """Hidden reasoning is never shown or uploaded. Claude Code also saves it late, with the time at which it began, so it must not count as a delay."""
+    content = (e.get("message") or {}).get("content")
+    return e.get("type") == "assistant" and isinstance(content, list) and all(isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking") for b in content)
 
 
 def heading(e):
@@ -1107,7 +1113,7 @@ def stage(c, p):
                     raw = _gen_path(RAW, rel, g).read_bytes()
                     rows = [json.loads(x) for x in raw.splitlines() if x.startswith(b"{")]
                     events += [(e["uuid"], sid, p["name"], epoch(e["timestamp"]), time.time()) for e in rows
-                               if e.get("uuid") and e.get("timestamp") and (e.get("type") in ("user", "assistant", "system") or prompt_text(e) is not None)]
+                               if e.get("uuid") and e.get("timestamp") and (e.get("type") in ("user", "assistant", "system") or prompt_text(e) is not None) and not only_thinking(e)]
                     if len(rel.parts) == 2:
                         entries += rows
                     for e in rows:
