@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.28.1"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.28.2"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 12                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -42,6 +42,7 @@ PART = 200_000                                            # bytes; only the last
 MAX_FILES, MAX_BYTES = 100, 4_000_000                      # per commit
 FINISH_S = float(os.environ.get("CC_ARCHIVE_FINISH_S") or 600)
 AUDIT_EVERY = float(os.environ.get("CC_ARCHIVE_AUDIT_EVERY") or 3600)
+STAGE_S = float(os.environ.get("CC_ARCHIVE_STAGE_S") or 20)      # preparing old records may take this long per cycle
 INDEX_NAME = "SESSION_STATUS.md"
 MAX_BACKOFF = 3600
 TAIL = 4096
@@ -954,6 +955,8 @@ def _chance(text, m):
 def mentions(text, terms, plain=None):
     """Which of the terms the text contains, before masking, so masks hide nothing. `plain` = neutral(text), if it is known already."""
     text = CALL_ID.sub("", neutral(text) if plain is None else plain)
+    if fine := _words("harmless_words.txt"):
+        text = re.sub(rf"(?i)(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, fine))})(?![A-Za-z0-9])", "", text)
     views = [text, neutral(_decoded(text))]
     return {t for t in terms for v in views if any(not _chance(v, m) for m in re.finditer(re.escape(t), v, re.I))}
 
@@ -1198,41 +1201,71 @@ def _complete(text, written, results):
 PARTIAL = "> **De-identified, not a full record.** Names were replaced with [NAME], as the approval of this project allows.\n\n"
 
 
-def stage(c, p):
+_KNOWN = {}                                               # parsed and checked files of the sessions staged last, so that a new line does not cost a whole big session
+
+
+def _known(sid, rules):
+    """Memory of one session. It is dropped when a rule changes, and only a few sessions are kept."""
+    kept = _KNOWN.pop(sid, None)
+    _KNOWN[sid] = kept if kept and kept["rules"] == rules else {"rules": rules, "raw": {}, "text": {}, "checked": {}}
+    while len(_KNOWN) > 4:
+        _KNOWN.pop(next(iter(_KNOWN)))
+    return _KNOWN[sid]
+
+
+def _facts(raw, sid, project):
+    """What staging needs from one transcript file: its rows, measured events, tool results and background tasks."""
+    rows, results, background = [json.loads(x) for x in raw.splitlines() if x.startswith(b"{")], [], set()
+    events = [(e["uuid"], sid, project, epoch(e["timestamp"])) for e in rows
+              if e.get("uuid") and e.get("timestamp") and (e.get("type") in ("user", "assistant", "system") or prompt_text(e) is not None) and not only_thinking(e)]
+    for e in rows:
+        blocks = (e.get("message") or {}).get("content") if e.get("type") == "user" and e.get("timestamp") else None
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                text = _text(b.get("content")).replace("\r\n", "\n")
+                background |= {m[1] or m[2] for m in BG_START.finditer(text)}
+                results.append((epoch(e["timestamp"]), re.sub(r"\AExit code \d+\n", "", text).lstrip("\n")))
+    return rows, events, results, background
+
+
+def stage(c, p, until=float("inf")):
+    """Prepare every changed session of a project, the newest first. After `until` the rest waits for the next cycle, so that old records never delay a running session."""
     terms, words = restricted_terms(), [w for w in _words("review_words.txt") if w not in p["reviewed_words"]]
     hide = re.compile("|".join(map(re.escape, sorted(p["mask_names"], key=len, reverse=True))) or r"(?!)", re.I)
-    for row in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl'").fetchall():
+    done = 0
+    for row in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl' ORDER BY mtime DESC").fetchall():
         parts = Path(row["rel"]).parts
         if len(parts) != 2 or not in_project(p, parts[0]):
             continue
+        if done and time.time() > until:
+            break
         sid = Path(row["rel"]).stem
         own = c.execute("SELECT * FROM files WHERE rel=? OR rel LIKE ? ORDER BY rel", (row["rel"], f"{parts[0]}/{sid}/%")).fetchall()
         still = lambda f: f["rel"].endswith(".output") and time.time() - f["mtime"] / 1e9 < 60      # may still be growing
-        mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"], still(f)] for f in own] + [p["path"], p["name"], terms, words, p["mask_names"], FORMAT]).encode()).hexdigest()
+        mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"], still(f)] for f in own] + [p["path"], p["name"], terms, words, p["mask_names"], _words("harmless_words.txt"), FORMAT]).encode()).hexdigest()
         old = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
         if old and old["mark"] == mark:
             continue
+        done += 1
+        known = _known(sid, [p["name"], terms, words, p["mask_names"], _words("harmless_words.txt")])
         entries, texts, events, written, results, outputs, background = [], {}, [], {}, [], {}, set()
         for f in own:
             rel = Path(f["rel"])
             for g in range(1, f["gen"] + 1):
                 tag = f"-gen{g}" if g > 1 else ""
                 if rel.suffix == ".jsonl":
-                    raw = _gen_path(RAW, rel, g).read_bytes()
-                    rows = [json.loads(x) for x in raw.splitlines() if x.startswith(b"{")]
-                    events += [(e["uuid"], sid, p["name"], epoch(e["timestamp"]), time.time()) for e in rows
-                               if e.get("uuid") and e.get("timestamp") and (e.get("type") in ("user", "assistant", "system") or prompt_text(e) is not None) and not only_thinking(e)]
-                    if len(rel.parts) == 2:
-                        entries += rows
-                    for e in rows:
-                        blocks = (e.get("message") or {}).get("content") if e.get("type") == "user" and e.get("timestamp") else None
-                        for b in blocks if isinstance(blocks, list) else []:
-                            if isinstance(b, dict) and b.get("type") == "tool_result":
-                                text = _text(b.get("content")).replace("\r\n", "\n")
-                                background |= {m[1] or m[2] for m in BG_START.finditer(text)}
-                                results.append((epoch(e["timestamp"]), re.sub(r"\AExit code \d+\n", "", text).lstrip("\n")))
+                    version = (f["off"], f["gen"])
+                    if known["raw"].get((rel, g), ("",))[0] != version:
+                        rows, *facts = _facts(_gen_path(RAW, rel, g).read_bytes(), sid, p["name"])
+                        known["raw"][rel, g] = version, rows if len(rel.parts) == 2 else [], facts
+                        known["text"][rel, g] = _gen_path(MD, rel, g, ".md").read_text(encoding="utf-8")
+                    _, rows, facts = known["raw"][rel, g]
+                    entries += rows
+                    events += [(*x, time.time()) for x in facts[0]]
+                    results += facts[1]
+                    background |= facts[2]
                     name = "session" if len(rel.parts) == 2 else rel.stem
-                    texts[re.sub(r"[^\w-]", "_", name) + tag] = _gen_path(MD, rel, g, ".md").read_text(encoding="utf-8")
+                    texts[re.sub(r"[^\w-]", "_", name) + tag] = known["text"][rel, g]
                 elif rel.suffix in (".txt", ".output"):
                     text = _gen_path(RAW, rel, g).read_text(encoding="utf-8", errors="replace")
                     if still(f):                          # a half-written last line could hide a secret from the masks
@@ -1259,13 +1292,17 @@ def stage(c, p):
         elif any(d != root and not d.startswith(root + "/") for d in dirs):
             state = "held: the session also worked outside this project"
         else:
-            plain = {k: neutral(v) for k, v in texts.items()}
-            found = set().union(*(mentions("", terms, v) for v in plain.values()))
+            for name, text in texts.items():
+                if known["checked"].get(name, {}).get("text") != text:
+                    v = neutral(text)
+                    known["checked"][name] = {"text": text, "plain": v, "found": mentions("", terms, v), "words": mentions("", words, v)}
+            seen = [known["checked"][name] for name in texts]
+            found = set().union(*(x["found"] for x in seen))
             if found - set(p["mask_names"]):
                 state = "held: contains a restricted term"
-            elif found and any(mentions("", terms, hide.sub("", v)) for v in plain.values()):
+            elif any(x["found"] and mentions("", terms, hide.sub("", x["plain"])) for x in seen):
                 state = "held: a restricted term cannot be masked"         # for example written with escapes
-            elif words and any(mentions("", words, v) for v in plain.values()):
+            elif any(x["words"] for x in seen):
                 state = "held: contains words that a person has to look at"
         n, names = 0, 0
         if state == "staged":
@@ -1276,7 +1313,10 @@ def stage(c, p):
                 text, m = hide.subn("[NAME]", text)
                 return text, k, m
             for name, text in texts.items():
-                text, k, m = safe(text, plain[name])
+                x = known["checked"][name]
+                if "safe" not in x:
+                    x["safe"] = safe(text, x["plain"])
+                text, k, m = x["safe"]
                 n, names = n + k, names + m
                 docs.update(_parts(name, text))
             page, running = _progress(c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone(), entries, sorted(docs), written)
@@ -1291,10 +1331,13 @@ def stage(c, p):
             first = next((prompt_text(e) for e in entries if prompt_text(e) is not None), "")
             put(c, "about:" + sid, json.dumps({"state": state_of_turn, "title": " ".join(safe(first)[0].split())[:90]}))
             put(c, "names:" + sid, names)
+            before = {r["path"]: r["sha"] for r in c.execute("SELECT path, sha FROM detail WHERE sid=?", (sid,))}
             for name, text in docs.items():
                 if names and text != UNUSED:
                     text = PARTIAL + text
                 path, data = f"{p['name']}/{code('s', sid)}/{name}", text.encode("utf-8", "replace")
+                if before.get(path) == hashlib.sha256(data).hexdigest() and (OUTBOX / "detail" / path).exists():
+                    continue
                 write_atomic(OUTBOX / "detail" / path, data)
                 c.execute("INSERT INTO detail(path,sid,project,sha,bytes) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET sha=excluded.sha, bytes=excluded.bytes",
                           (path, sid, p["name"], hashlib.sha256(data).hexdigest(), len(data)))
@@ -1363,14 +1406,14 @@ def latest_page(c, t, p):
 
 
 def sync_detail(c, t):
-    ready, projects = [], sync_projects()
+    ready, projects, began = [], sync_projects(), time.time()
     if not get(c, "live_since"):
         put(c, "live_since", time.time())
     for p in projects:
         key = "stage:" + p["name"]
         if due(c, key):
             try:
-                stage(c, p)
+                stage(c, p, began + STAGE_S)
                 succeeded(c, key, "stage")
                 c.commit()
             except Exception as ex:

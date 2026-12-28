@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-28.2
+- Big sessions: only files that changed are checked again. A real session with 850 files needed 32 s for every new line, now 5 s; synthetic tests had never been that big.
+- The newest session is prepared first, and old records get at most 20 s per cycle, so that a new approval does not delay a running session.
+- New optional list `harmless_words.txt`: exact words that contain the letters of a restricted name by chance.
+
 ## 2026-12-28.1
 - Fewer wrong holds: login, own address, OneDrive folder and name of the computer are replaced instead of holding a session; three or four letters by chance inside encoded data are no mention.
 - Closed a gap: restricted names written with `\uXXXX` or `%XX` were not found.

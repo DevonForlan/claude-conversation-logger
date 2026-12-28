@@ -95,6 +95,7 @@ python $a revoke my-project
 | --- | --- |
 | `restricted_terms.txt` | A session with one of these names is held. Names written with `\uXXXX` or `%XX` are found too. |
 | `review_words.txt` (optional) | A session with one of these words is held until a person has looked and the approval names the word (`--reviewed-word`). |
+| `harmless_words.txt` (optional) | Exact words that contain the letters of a restricted name by chance, such as a public domain. They are no mention. |
 | `own_names.txt` (optional) | Names of your own organisation. Only these can be replaced with `[NAME]`, and only if the approval says so (`--mask-name`). Such a record is marked as de-identified and is never counted as a full record. |
 
 The names of the computer itself (home and OneDrive folder, login, own address, computer name) are always replaced and hold nothing.

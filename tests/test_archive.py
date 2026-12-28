@@ -544,6 +544,22 @@ class Detail(Base):
         (self.root / "own_names.txt").write_text("OwnOrg\n"); (self.root / "restricted_terms.txt").write_text("ClientCorp\nOwnOrg\n"); self.put("C--demo-project-a/s1.jsonl", prompt("OwnOrg ClientCorp")); self.run_("once"); self.run_("projects")
         x = json.loads((self.root / "projects.json").read_text(encoding="utf-8"))["C:/demo/project-a"][0]; self.assertEqual((x["other_names"], x["own_names"]), (["clientcorp"], ["ownorg"]))
 
+    def test_known_harmless_word_is_no_mention(self):
+        (self.root / "restricted_terms.txt").write_text("abc\n"); (self.root / "harmless_words.txt").write_text("dabcot\n"); self.put("C--demo-project-a/s1.jsonl", prompt("KEEP dabcot.example")); self.put("C--demo-project-a/s2.jsonl", prompt("HOLD dabcot and dabcots")); self.run_("once")
+        self.assertIn("KEEP dabcot.example", self.text()); self.assertNotIn("HOLD", self.text())
+
+    def test_worker_keeps_a_growing_session_with_many_files_complete_and_still_holds_it(self):
+        S = "C--demo-project-a/s1.jsonl"; self.put(S, prompt("ONE"))
+        for i in range(4): self.put(f"C--demo-project-a/s1/subagents/agent-{i}.jsonl", prompt(f"SUB-{i}"))
+        every = lambda: "".join(v[0] for v in self.store().values()); self.start(); self.wait(lambda: "SUB-3" in every()); self.put(S, prompt("TWO")); self.put("C--demo-project-a/s1/subagents/agent-2.jsonl", prompt("SUB-MORE")); self.wait(lambda: "TWO" in self.text() and "SUB-MORE" in every())
+        n = {k.split("/")[-1]: v[1] for k, v in self.store().items()}; self.assertEqual(n["agent-0-0001.md"], 1); self.assertEqual([self.text().count(x) for x in ("ONE", "TWO")], [1, 1])
+        self.put("C--demo-project-a/s1/subagents/agent-1.jsonl", prompt("HOLD ClientCorp")); self.put(S, prompt("THREE")); self.wait(lambda: self.held() == 1); time.sleep(3); t = "".join(v[0] for v in self.store(True).values()); self.assertNotIn("HOLD", t); self.assertNotIn("THREE", t)
+
+    def test_old_records_do_not_delay_the_newest_session(self):
+        self.env["CC_ARCHIVE_STAGE_S"] = "0"
+        for i in range(3): self.put(f"C--demo-project-a/s{i}.jsonl", prompt(f"REC-{i}")); time.sleep(0.05)
+        self.run_("once"); self.assertIn("REC-2", self.text()); self.assertNotIn("REC-0", self.text()); self.run_("once"); self.run_("once"); self.assertIn("REC-0", self.text())
+
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")
         rows = [x.split(",") for x in (self.root / "status/metrics.csv").read_text().splitlines()]
