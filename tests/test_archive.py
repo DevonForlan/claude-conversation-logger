@@ -31,11 +31,10 @@ elif "PATCH" in a:
     root = a[-3].split("git/refs")[0] + "contents/"
     for f in json.load(open(pend)): save(root + f["path"], f["content"].encode())
     json.dump(s, open(store, "w")); open(d + "/commits", "a").write("x"); print("{}")
-elif "/git/ref/" in a[-1]: print(json.dumps({"object": {"sha": "H"}}))
-elif "/git/commits/" in a[-1]: print(json.dumps({"sha": "H", "tree": {"sha": "T"}, "committer": {"date": "2026-01-01T00:00:00Z"}}))
+elif "/branches/" in a[-1]: print(json.dumps({"commit": {"sha": "H", "commit": {"tree": {"sha": "T"}, "committer": {"date": "2026-01-01T00:00:00Z"}}}}))
 elif "/git/trees/" in a[-1]:
     root = a[-1].split("git/trees/")[0] + "contents/" + a[-1].split(":")[1].split("?")[0].replace("%2F", "/") + "/"
-    print(json.dumps({"truncated": False, "tree": [{"path": k[len(root):], "sha": v["sha"]} for k, v in s.items() if k.startswith(root)]}))
+    print(json.dumps({"truncated": False, "tree": [{"path": k[len(root):], "sha": "0" if mode == "corrupt" else v["sha"]} for k, v in s.items() if k.startswith(root)]}))
 elif "/commits?" in a[-1]: print(json.dumps([{"sha": "c0ffee"}]))
 else:
     path = a[-1].split("?")[0]
@@ -420,7 +419,8 @@ class Detail(Base):
         page = lambda: next(v[0] for k, v in self.store().items() if k.endswith("SESSION_STATUS.md")).split("## Coverage")[0]
         self.put("C--demo-project-a/s1.jsonl", line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": "fine"}))
         self.env["CC_ARCHIVE_DETAIL_EVERY"] = "3600"; self.run_("once"); con = sqlite3.connect(self.root / "state.db")
-        con.execute("UPDATE detail SET synced_sha=''"); con.execute("INSERT OR REPLACE INTO kv VALUES('batch_at', ?)", (str(time.time()),)); con.commit()
+        con.execute("UPDATE detail SET synced_sha=''"); con.execute("INSERT OR REPLACE INTO kv VALUES('batch_at', ?)", (str(time.time()),)); con.commit(); was = page()
+        self.run_("once"); self.assertEqual(page(), was); con.execute("UPDATE kv SET value=? WHERE key='batch_at'", (str(time.time() - 200),)); con.commit()      # gives way to waiting text, at most two minutes
         self.run_("once"); self.assertIn("not yet: first upload has not finished", page()); self.assertNotIn("not approved", page())
         con.execute("DELETE FROM staged"); con.execute("INSERT OR REPLACE INTO fails VALUES('stage:demo', 1, ?, 'x')", (time.time() + 999,)); con.commit()
         self.run_("once"); self.assertIn("not yet: new session, is being prepared", page()); self.assertIn("| complete records, automatic |", page())
@@ -564,6 +564,10 @@ class Detail(Base):
         self.env["CC_ARCHIVE_MAX_FILES"] = "3"; self.put("C--demo-project-a/s1.jsonl", prompt("MAIN"))
         for i in range(5): self.put(f"C--demo-project-a/s1/subagents/agent-{i}.jsonl", prompt(f"SUB-{i}"))
         self.run_("once"); n = {k.split("/")[-1] for k in self.store()}; self.assertEqual(n, {"latest.md", "progress.md", "session-0001.md"}); self.run_("once"); self.run_("once"); self.assertEqual(len(self.store()), 8)
+
+    def test_backfill_after_an_approval_is_no_delay(self):
+        self.put("C--demo-project-a/s1.jsonl", line("user", uuid="u-old", ts=iso(-900), cwd="C:/demo/project-a", message={"content": "OLD"}) + line("user", uuid="u-new", ts=iso(5), cwd="C:/demo/project-a", message={"content": "NEW"}))
+        self.cfg(granted_at=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - 60))); self.run_("once"); self.assertIn("OLD", self.text()); con = sqlite3.connect(self.root / "state.db"); ids = [r[0] for r in con.execute("SELECT id FROM events")]; con.close(); self.assertEqual(ids, ["u-new"])
 
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")

@@ -81,7 +81,7 @@ def check(entries, text, hide):
         r["out_of_order"] += got[0][0] < place
         place, below = got[0][0], "".join(x for _, x in got)
         for kind, x in items:
-            want, n, m = released(x, hide)
+            want, n, m = released(x.replace("\r", "\n"), hide)      # progress bars rewrite one line; the record shows every state on its own line
             r["masks"] += n
             r["names"] += m
             r["kinds"][kind] = r["kinds"].get(kind, 0) + 1

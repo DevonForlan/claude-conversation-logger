@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-28.7
+- Faster with a real, busy session: fewer and parallel GitHub calls per upload, status pages only when no text is waiting, one file query per round. Before: median 50 s, 95% within 98 s.
+
+## 2026-12-28.6
+- The delay counts only what happened after the approval of a project. Older records are a backfill.
+- The comparison tool accepts that a progress bar is shown as separate lines.
+
+## 2026-12-28.5
+- The check after an upload also works for a session with more than 1000 files (limit of the GitHub contents API; a real session already has 764).
+- The scheduled task runs with normal priority. Windows gives such tasks a low one, which slowed uploads while the computer was busy.
+- The worker reports that it is alive during long work too, not only at the end of a cycle.
+
 ## 2026-12-28.4
 - The newest turn and the conversation itself are uploaded before the files of subagents and tools. A real session has more than 700 of those.
 

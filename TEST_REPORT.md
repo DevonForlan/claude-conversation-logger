@@ -1,6 +1,6 @@
 # Test report
 
-2026-12-22 to 28, Windows 11, Claude Code 2.1.355 to 2.1.358. "Isolated" = `python -m unittest discover tests` (63 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
+2026-12-22 to 28, Windows 11, Claude Code 2.1.355 to 2.1.358. "Isolated" = `python -m unittest discover tests` (64 tests, temporary folders, simulated GitHub). "Live" = real synthetic sessions with the deployed worker.
 
 | ID | Test | Result | Evidence |
 | --- | --- | --- | --- |

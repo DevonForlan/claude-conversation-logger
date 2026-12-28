@@ -27,7 +27,7 @@ $common = @{ AllowStartIfOnBatteries = $true; DontStopIfGoingOnBatteries = $true
 Register-ScheduledTask -Force -TaskName ClaudeArchiveWorker -Principal $who `
   -Action (New-ScheduledTaskAction -Execute $pythonw -Argument "`"$worker`" worker") `
   -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $me) `
-  -Settings (New-ScheduledTaskSettingsSet @common -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)) | Out-Null
+  -Settings (New-ScheduledTaskSettingsSet @common -Priority 5 -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)) | Out-Null
 Register-ScheduledTask -Force -TaskName ClaudeArchiveWatchdog -Principal $who `
   -Action (New-ScheduledTaskAction -Execute $pythonw -Argument "`"$worker`" watchdog") `
   -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)) `

@@ -22,12 +22,14 @@ Commands: worker | once | watchdog | health | show SID | search TEXT | pending |
 import tempfile
 import argparse, base64, datetime as dt, hashlib, json, os, platform, re, shutil, sqlite3, subprocess, sys, time
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
 HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.28.4"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.28.7"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 12                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -562,8 +564,8 @@ def push_batch(t, items):
     branch back: every file must have the expected content there."""
     repo, want = f"repos/{t['repo']}", {f"{t['dir']}/{n}": d for n, d in items.items()}
     for attempt in range(4):
-        head = gh_api(f"{repo}/git/ref/heads/{t['branch']}")["object"]["sha"]
-        base = gh_api(f"{repo}/git/commits/{head}")
+        newest = gh_api(f"{repo}/branches/{t['branch']}")["commit"]
+        head, base = newest["sha"], {"sha": newest["sha"], **newest["commit"]}
         tree = gh_api("-X", "POST", f"{repo}/git/trees", body={"base_tree": base["tree"]["sha"], "tree": [
             {"path": n, "mode": "100644", "type": "blob", "content": d.decode("utf-8")} for n, d in want.items()]})["sha"]
         if tree == base["tree"]["sha"]:                   # already there, for example after a crash before the checkpoint
@@ -578,7 +580,10 @@ def push_batch(t, items):
                 raise
     blob = lambda d: hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()
     for attempt in range(3):
-        there = {f["path"]: f["sha"] for folder in {n.rsplit("/", 1)[0] for n in want} for f in gh_api(f"{repo}/contents/{folder}?ref={t['branch']}")}
+        folders = sorted({n.rsplit("/", 1)[0] for n in want})
+        with ThreadPoolExecutor(6) as pool:               # the contents API stops at 1000 files per folder, trees do not
+            lists = list(pool.map(lambda x: gh_api(f"{repo}/git/trees/{t['branch']}:{quote(x, safe='')}")["tree"], folders))
+        there = {f"{x}/{f['path']}": f["sha"] for x, files in zip(folders, lists) for f in files}
         if all(there.get(n) == blob(d) for n, d in want.items()):
             return commit["sha"], epoch(commit["committer"]["date"])
         time.sleep(1)
@@ -871,14 +876,16 @@ def audit(c, t):
 
 
 def sync(c):
+    """False = new text is waiting for the next upload."""
     cfg = ROOT / "sync_target.json"
     if not cfg.exists():
-        return
+        return True
     t = json.loads(cfg.read_text(encoding="utf-8"))
     audit(c, t)
-    sync_detail(c, t)
-    publish_starts(c, t)
-    publish_index(c, t)                                      # after the records, so that it can name their state
+    calm = sync_detail(c, t)
+    if calm:                                              # status pages take 10 s; they must not stand in the way of a conversation
+        publish_starts(c, t)
+        publish_index(c, t)                               # after the records, so that it can name their state
     for row in c.execute("SELECT * FROM outbox WHERE state='approved'").fetchall():
         name, key, f = row["name"], "sync:" + row["name"], OUTBOX / "approved" / row["name"]
         if not due(c, key):
@@ -896,6 +903,7 @@ def sync(c):
             c.commit()
         except Exception as ex:
             failed(c, key, "sync", ex)
+    return calm
 
 
 # ---------------------------------------------------------------- complete session records, per project
@@ -986,6 +994,7 @@ def sync_projects():
         granted = p.get("mode") == "auto" and p.get("authorized_by") and p.get("authorization_ref") \
             and p.get("valid_until", "") >= dt.date.today().isoformat() and p.get("destination", target) == target
         out.append({"name": p["name"], "path": p["path"], "mode": "auto" if granted else "review",
+                    "since": dt.datetime.fromisoformat(p["granted_at"]).timestamp() if p.get("granted_at") else 0,
                     "mask_names": sorted({x.lower() for x in p.get("mask_names", [])} & set(_words("own_names.txt"))), "reviewed_words": sorted(x.lower() for x in p.get("reviewed_words", [])),
                     "until": p.get("valid_until", "") if re.fullmatch(r"\d{4}-\d\d-\d\d", p.get("valid_until", "")) else ""})
     return out
@@ -1232,7 +1241,11 @@ def stage(c, p, until=float("inf")):
     """Prepare every changed session of a project, the newest first. After `until` the rest waits for the next cycle, so that old records never delay a running session."""
     terms, words = restricted_terms(), [w for w in _words("review_words.txt") if w not in p["reviewed_words"]]
     hide = re.compile("|".join(map(re.escape, sorted(p["mask_names"], key=len, reverse=True))) or r"(?!)", re.I)
-    done = 0
+    done, files = 0, {}
+    for f in c.execute("SELECT * FROM files ORDER BY rel").fetchall():
+        x = f["rel"].split("/")
+        if len(x) > 2 or f["rel"].endswith(".jsonl"):
+            files.setdefault((x[0], x[1].removesuffix(".jsonl") if len(x) == 2 else x[1]), []).append(f)
     for row in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl' ORDER BY mtime DESC").fetchall():
         parts = Path(row["rel"]).parts
         if len(parts) != 2 or not in_project(p, parts[0]):
@@ -1240,13 +1253,14 @@ def stage(c, p, until=float("inf")):
         if done and time.time() > until:
             break
         sid = Path(row["rel"]).stem
-        own = c.execute("SELECT * FROM files WHERE rel=? OR rel LIKE ? ORDER BY rel", (row["rel"], f"{parts[0]}/{sid}/%")).fetchall()
+        own = files[parts[0], sid]
         still = lambda f: f["rel"].endswith(".output") and time.time() - f["mtime"] / 1e9 < 60      # may still be growing
         mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"], still(f)] for f in own] + [p["path"], p["name"], terms, words, p["mask_names"], _words("harmless_words.txt"), FORMAT]).encode()).hexdigest()
         old = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
         if old and old["mark"] == mark:
             continue
         done += 1
+        beat()                                            # a big session takes a while; that is no standstill
         known = _known(sid, [p["name"], terms, words, p["mask_names"], _words("harmless_words.txt")])
         entries, texts, events, written, results, outputs, background = [], {}, [], {}, [], {}, set()
         for f in own:
@@ -1261,7 +1275,7 @@ def stage(c, p, until=float("inf")):
                         known["text"][rel, g] = _gen_path(MD, rel, g, ".md").read_text(encoding="utf-8")
                     _, rows, facts = known["raw"][rel, g]
                     entries += rows
-                    events += [(*x, time.time()) for x in facts[0]]
+                    events += [(*x, time.time()) for x in facts[0] if x[3] >= p.get("since", 0)]      # what is older than the approval is a backfill, no delay
                     results += facts[1]
                     background |= facts[2]
                     name = "session" if len(rel.parts) == 2 else rel.stem
@@ -1374,7 +1388,8 @@ def live_page(c, t, p):
         run, k = json.loads(get(c, "running:" + s["sid"], "[]")), code("s", s["sid"])
         files = [r["path"] for r in c.execute("SELECT path FROM detail WHERE sid=? ORDER BY path", (s["sid"],))]
         out += ["", f"## Session {k}", "", f"- Last turn: {json.loads(get(c, 'about:' + s['sid'], '{}')).get('state', '')}", f"- Last event: {s['last'][:19].replace('T', ' ')} UTC",
-                f"- State: {'waiting for ' + ', '.join(run) if run else 'no call running'}", *[f"- {link}/{f}" for f in files]]
+                f"- State: {'waiting for ' + ', '.join(run) if run else 'no call running'}", *[f"- {link}/{f}" for f in files if len(files) <= 40 or re.search(r"/(latest|session|progress)[^/]*$", f)],
+                *([f"- {len(files)} files, all in the folder: {link.replace('/blob/', '/tree/')}/{p['name']}/{k}"] if len(files) > 40 else [])]
     return ("\n".join(out) + "\n").encode()
 
 
@@ -1425,8 +1440,10 @@ def sync_detail(c, t):
     ready.sort(key=lambda x: not re.search(r"/(latest|session|progress)[^/]*$", x[1]["path"]))      # what a reader looks for, before hundreds of files of subagents
     ready.sort(key=lambda x: last.get(x[1]["sid"], ""), reverse=True)      # old records that are uploaded again must not delay a running session
     since = time.time() - float(get(c, "batch_at", 0))
-    if since < DETAIL_EVERY - INTERVAL / 2 or not due(c, "batch"):      # half a cycle early, or a hair's breadth costs a whole one
-        return
+    if since < DETAIL_EVERY - INTERVAL / 2:               # half a cycle early, or a hair's breadth costs a whole one
+        return not ready or since > 120                   # status pages give way, but not for ever
+    if not due(c, "batch"):
+        return True
     items, rows, size, pages = {}, {}, 0, []
     for p, d in ready:
         if d["path"] in items or len(items) >= MAX_FILES or (items and size + d["bytes"] > MAX_BYTES):
@@ -1447,8 +1464,9 @@ def sync_detail(c, t):
                 if page:
                     items[f"{p['name']}/{name}{tail}.md"] = page
     if not items:
-        return
+        return True
     put(c, "batch_at", time.time())
+    beat()
     try:
         commit, committed = push_batch(t, items)
         for path, d in rows.items():
@@ -1466,6 +1484,7 @@ def sync_detail(c, t):
         c.rollback()
         limited = re.search(r"rate limit|HTTP 429|abuse", str(ex), re.I)      # GitHub asks to slow down; an outage needs quick retries
         failed(c, "batch", "batch", ex, longest=900 if limited else DETAIL_EVERY)
+    return True
 
 
 def verify_project(c, name):
@@ -1604,17 +1623,22 @@ def write_metrics(c, h, seconds):
         f.write(("" if f.tell() else METRICS + "\n") + ",".join(map(str, row)) + "\n")
 
 
+def beat(changed=0, errors=0):
+    write_atomic(BEAT, json.dumps({"t": time.time(), "pid": os.getpid(), "at": now(), "changed": changed, "errors": errors}))
+
+
 def cycle(c, full=True):
     t0 = time.time()
     reindex(c)
     changed, errors = scan(c)
     if full:
         finish_recordings(c)
-    sync(c)
-    write_atomic(BEAT, json.dumps({"t": time.time(), "pid": os.getpid(), "at": now(), "changed": changed, "errors": errors}))
+    calm = sync(c)
+    beat(changed, errors)
     if full:
         h = write_status(c)
-        publish_computer(c, h)
+        if calm:
+            publish_computer(c, h)
         write_metrics(c, h, time.time() - t0)
     return changed, errors
 
@@ -1643,7 +1667,13 @@ def worker():
                 pass
             time.sleep(5)
             c = db()
-        time.sleep(max(1.0 if INTERVAL >= 5 else 0.05, INTERVAL - (time.time() - began)))
+        pause = INTERVAL - (time.time() - began)
+        try:                                              # text is waiting: look again as soon as the next upload is allowed
+            next_ = float(get(c, "batch_at", 0)) + DETAIL_EVERY - INTERVAL / 2 - time.time()
+            pause = min(pause, next_) if next_ > 0 else pause
+        except sqlite3.Error:
+            pass
+        time.sleep(max(1.0 if INTERVAL >= 5 else 0.05, pause))
 
 
 def watchdog():
