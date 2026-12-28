@@ -81,6 +81,24 @@ List projects in `~/.claude/cc-archive/sync_projects.json`. Projects that are no
 | `review` | Records are prepared locally. `review NAME` lists them, `approve-project NAME --reviewer YOU` uploads them as they are now. Later changes need a new approval. |
 | `auto` | New records are uploaded without asking, within about a minute, also while Claude Code is still working. Needs all three authorization fields; after `valid_until` it falls back to `review`. |
 
+To write down an approval that a person has given (`--path` again for a project that was moved):
+
+```
+python $a projects
+python $a grant my-project --path C:/work/my-project --by "WHO" --ref "WHERE IT IS WRITTEN" --until 2027-03-01
+python $a revoke my-project
+```
+
+`projects` writes `projects.json` (local only): every recorded session per folder, and what would hold it. `grant` binds the approval to the repository in `sync_target.json` and to at most 92 days. After it, new, open, continued and old sessions of the project follow by themselves; Claude Code is not restarted. An approval never overrides the content rules:
+
+| Local file | Effect |
+| --- | --- |
+| `restricted_terms.txt` | A session with one of these names is held. Names written with `\uXXXX` or `%XX` are found too. |
+| `review_words.txt` (optional) | A session with one of these words is held until a person has looked and the approval names the word (`--reviewed-word`). |
+| `own_names.txt` (optional) | Names of your own organisation. Only these can be replaced with `[NAME]`, and only if the approval says so (`--mask-name`). Such a record is marked as de-identified and is never counted as a full record. |
+
+The names of the computer itself (home and OneDrive folder, login, own address, computer name) are always replaced and hold nothing.
+
 Each session gets a `progress.md` page and its full text. Passwords, tokens, keys and personal data are masked. A session is held back completely if it contains a restricted name or worked outside the project folder. The masks find known patterns only, so read a project's records once before switching it to `auto`.
 
 `verify-project NAME` compares every uploaded file with GitHub and prints its commit URL.

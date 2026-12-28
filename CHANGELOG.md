@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-28.1
+- Fewer wrong holds: login, own address, OneDrive folder and name of the computer are replaced instead of holding a session; three or four letters by chance inside encoded data are no mention.
+- Closed a gap: restricted names written with `\uXXXX` or `%XX` were not found.
+- New optional lists `review_words.txt` and `own_names.txt`; de-identified records are marked and counted apart from full records.
+- New commands `projects`, `grant` and `revoke`. An approval is bound to its destination and to at most 92 days.
+
 ## 2026-12-27.3
 - The delay no longer counts hidden reasoning. It is never uploaded, and Claude Code saves it late with the time at which it began (seen: 48 s), so it looked like a slow upload.
 

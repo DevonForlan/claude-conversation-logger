@@ -502,6 +502,48 @@ class Detail(Base):
         self.put("C--demo-project-a/s1.jsonl", prompt("x") + line("assistant", uuid="t1", ts=iso(), message={"content": [{"type": "thinking", "thinking": "HIDDEN"}]}) + line("assistant", uuid="t2", ts=iso(), message={"content": [{"type": "text", "text": "SHOWN"}]}))
         self.run_("once"); con = sqlite3.connect(self.root / "state.db"); ids = [r[0] for r in con.execute("SELECT id FROM events")]; con.close(); self.assertEqual(ids, ["t2"]); self.assertNotIn("HIDDEN", self.text())
 
+    def held(self): return self.health()["detail"]["held_sessions"]
+
+    def test_names_of_this_computer_are_no_mention(self):
+        u = Path.home().name; self.env.update(COMPUTERNAME="CLIENTCORP-PC7", USERDOMAIN="CLIENTCORP"); (self.root / "restricted_terms.txt").write_text(f"ClientCorp\n{u}\n" + "".join(d.name[11:] + "\n" for d in Path.home().glob("OneDrive - *")))
+        own = ["host CLIENTCORP-PC7 ok?", f"CLIENTCORP\\{u}", f"clientcorp\\\\{u}"] + [x for d in Path.home().glob("OneDrive - *.*") for x in (f"<{u}@{d.name[11:]}>", f"$HOME\\{d.name}\\a")]
+        self.put("C--demo-project-a/s1.jsonl", prompt("KEEP " + " ".join(own))); self.run_("once"); t = self.text(); self.assertIn("KEEP host this-computer ok?", t); self.assertNotIn("clientcorp", t.lower()); self.assertEqual(self.held(), 0)
+        for i, x in enumerate(["CLIENTCORP-PC77", "CLIENTCORP\\someone", f"{u}@clientcorp.example", "per ClientCorp policy"]): self.put(f"C--demo-project-a/h{i}.jsonl", prompt("HOLD " + x))
+        self.run_("once"); self.assertEqual(self.held(), 4); self.assertNotIn("HOLD", self.text())
+
+    def test_chance_letters_in_encoded_data_and_escaped_names(self):
+        (self.root / "restricted_terms.txt").write_text("xyz\n全球\n", encoding="utf-8"); run = "Ab3dEf9h" * 6
+        self.put("C--demo-project-a/s1.jsonl", prompt(f"FINE {run}3XYzC{run}")); self.run_("once"); self.assertIn("FINE", self.text()); self.assertEqual(self.held(), 0)
+        bad = [f"{run}3XYZC{run}", f"{run} XyZ {run}", "a/3XyZc/b", "\\u5168\\u7403", "%E5%85%A8%E7%90%83", json.dumps(json.dumps("全球"))]
+        for i, x in enumerate(bad): self.put(f"C--demo-project-a/h{i}.jsonl", prompt("HOLD " + x))
+        self.run_("once"); self.assertEqual(self.held(), len(bad)); self.assertNotIn("HOLD", self.text())
+
+    def test_words_to_look_at_hold_until_a_person_has_looked(self):
+        (self.root / "review_words.txt").write_text("payslip\n"); self.put("C--demo-project-a/s1.jsonl", prompt("the PaySlip folder")); self.run_("once"); self.assertEqual((self.text(), self.held()), ("", 1))
+        self.cfg(reviewed_words=["payslip"]); self.run_("once"); self.assertIn("folder", self.text())
+
+    def test_own_name_is_masked_only_with_that_approval_and_never_called_full(self):
+        (self.root / "restricted_terms.txt").write_text("ClientCorp\nOwnOrg\n"); (self.root / "own_names.txt").write_text("OwnOrg\n"); (self.root / "sync_target.json").write_text(json.dumps({"repo": "o/r", "dir": "s", "branch": "main", "status_index": True})); self.env["CC_ARCHIVE_INDEX_EVERY"] = "0"
+        n = lambda t: line("user", ts=iso(), cwd="C:/demo/project-a", message={"content": t}); self.put("C--demo-project-a/s1.jsonl", n("ONE per OwnOrg policy")); self.put("C--demo-project-a/s2.jsonl", n("TWO OwnOrg and ClientCorp")); self.put("C--demo-project-a/s3.jsonl", n("THREE \\u004fwnOrg"))
+        self.run_("once"); self.assertEqual(self.held(), 3); self.cfg(mask_names=["OwnOrg", "ClientCorp"]); self.run_("once"); f = self.store(True); t = "".join(v[0] for v in f.values())
+        self.assertIn("ONE per [NAME] policy", t); self.assertNotIn("ownorg", t.lower()); self.assertNotIn("TWO", t); self.assertNotIn("THREE", t); self.assertTrue(all(v[0].startswith("> **De-identified, not a full") for k, v in f.items() if "/session-" in k or "/latest" in k))
+        p = next(v[0] for k, v in f.items() if k.endswith("SESSION_STATUS.md")); self.assertIn("not a full record | 1 |", p); self.assertIn("Full record on GitHub, verified | 0 |", p); self.assertIn("yes: automatic, de-identified", p)
+
+    def test_one_approval_brings_open_and_old_sessions_without_a_restart(self):
+        (self.root / "sync_projects.json").unlink(); A, B = "C--demo-project-a", "D--moved-project-a"; at = lambda cwd, t: line("user", ts=iso(), cwd=cwd, message={"content": t})
+        self.put(f"{A}/s1.jsonl", at("C:/demo/project-a", "OLD")); self.put(f"{B}/s2.jsonl", at("D:/moved/project-a", "OPEN-1")); self.start(); self.wait(lambda: (self.root / "raw" / B / "s2.jsonl").exists()); self.assertEqual(self.store(), {})
+        day = lambda d: time.strftime("%Y-%m-%d", time.localtime(time.time() + d * 86400)); g = lambda name="proj", until=day(30), **k: self.run_("grant", name, "--path", "C:/demo/project-a", "--path", "D:/moved/project-a", "--by", "x", "--ref", "y", "--until", until, ok=k.get("ok", True))
+        for bad in ({"until": day(400)}, {"until": day(-1)}, {"name": "ClientCorp"}): self.assertNotEqual(g(ok=False, **bad).returncode, 0)
+        g(); self.wait(lambda: "OLD" in self.text() and "OPEN-1" in self.text()); self.put(f"{B}/s2.jsonl", at("D:/moved/project-a", "OPEN-2")); self.put(f"{B}/s5.jsonl", at("D:/moved/project-a", "NEW")); self.wait(lambda: "OPEN-2" in self.text() and "NEW" in self.text())
+        self.assertEqual([self.text().count(x) for x in ("OLD", "OPEN-1", "OPEN-2", "NEW")], [1] * 4); self.run_("revoke", "proj"); self.put(f"{B}/s2.jsonl", at("D:/moved/project-a", "AFTER")); time.sleep(3); self.assertNotIn("AFTER", self.text())
+
+    def test_an_approval_is_only_for_its_destination(self):
+        self.cfg(destination="someone/else"); self.put("C--demo-project-a/s1.jsonl", prompt("ONE")); self.run_("once"); self.assertEqual(self.text(), ""); self.cfg(destination="o/r"); self.run_("once"); self.assertIn("ONE", self.text())
+
+    def test_survey_says_what_an_approval_would_do(self):
+        (self.root / "own_names.txt").write_text("OwnOrg\n"); (self.root / "restricted_terms.txt").write_text("ClientCorp\nOwnOrg\n"); self.put("C--demo-project-a/s1.jsonl", prompt("OwnOrg ClientCorp")); self.run_("once"); self.run_("projects")
+        x = json.loads((self.root / "projects.json").read_text(encoding="utf-8"))["C:/demo/project-a"][0]; self.assertEqual((x["other_names"], x["own_names"]), (["clientcorp"], ["ownorg"]))
+
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")
         rows = [x.split(",") for x in (self.root / "status/metrics.csv").read_text().splitlines()]

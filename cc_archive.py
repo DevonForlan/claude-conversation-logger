@@ -27,8 +27,8 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.27.3"                                  # raise with every release; COMPUTERS.md compares computers by it
-FORMAT = 11                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
+VERSION = "2026.12.28.1"                                  # raise with every release; COMPUTERS.md compares computers by it
+FORMAT = 12                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
 FULL_EVERY = min(60.0, INTERVAL * 4)                      # health check, status pages, recordings
@@ -496,13 +496,18 @@ def restricted_terms():
     return [t.strip().lower() for t in p.read_text(encoding="utf-8").splitlines() if t.strip() and not t.strip().startswith("#")]
 
 
+def _words(name):
+    p = ROOT / name
+    return [t.strip().lower() for t in p.read_text(encoding="utf-8").splitlines() if t.strip() and not t.strip().startswith("#")] if p.exists() else []
+
+
 def violations(text):
     out = [f"secret-like text on line {text[:m.start()].count(chr(10)) + 1}" for m in SECRET.finditer(text)]
     out += [f"personal or internal identifier on line {text[:m.start()].count(chr(10)) + 1}" for m in PERSONAL.finditer(text)]
     terms = restricted_terms()
     if terms is None:
         return out + ["restricted_terms.txt is missing, refusing to approve"]
-    return out + ["restricted client term" for t in terms if t in text.lower()]
+    return out + ["restricted client term" for t in mentions(text, terms)]
 
 
 def approve(c, name, reviewer):
@@ -635,7 +640,7 @@ def detail_state(c, sid, modes, owner):
         return "waiting for a person's approval"
     if not c.execute("SELECT 1 FROM detail WHERE sid=? AND synced_sha<>''", (sid,)).fetchone():
         return "not yet: first upload has not finished"
-    return "yes: automatic" if auto else "yes: approved"
+    return ("yes: automatic" if auto else "yes: approved") + (", de-identified, not a full record" if int(get(c, "names:" + sid, "0")) else "")
 
 
 def coverage(c, projects):
@@ -646,10 +651,10 @@ def coverage(c, projects):
     for s in c.execute("SELECT sid, project, prompts FROM sessions").fetchall():
         mode, state, (all_, same) = modes.get(own.get(s["sid"])), states.get(s["sid"], ""), files.get(s["sid"], (0, 0))
         k = "none" if not mode else "held" if state.startswith("held") else "empty" if state.startswith("waiting") else \
-            "full" if all_ and all_ == same else "open" if mode == "auto" else "person"
+            "part" if all_ and all_ == same and int(get(c, "names:" + s["sid"], "0")) else "full" if all_ and all_ == same else "open" if mode == "auto" else "person"
         n[k] += 1
         folders.setdefault(s["project"], set()).add(k)
-    total, fit, seen = sum(n.values()), n["full"] + n["open"], json.loads(get(c, "audit", "{}"))
+    total, fit, seen = sum(n.values()), n["full"] + n["part"] + n["open"], json.loads(get(c, "audit", "{}"))
     share = lambda a, b: f"{a} of {b} ({100 * a / b:.0f}%)" if b else "none"
     return ["## Coverage", "", "All sessions recorded on this computer. \"Full\" = every file of the session was read back from GitHub and is identical to the released local version (secrets masked).", "",
             f"- Full record on GitHub, of all recorded sessions: {share(n['full'], total)}", f"- Full record on GitHub, of the sessions that may be uploaded: {share(n['full'], fit)}",
@@ -658,8 +663,8 @@ def coverage(c, projects):
             "| Sessions | Number |", "| --- | --- |", *[f"| {COVER[k]} | {v} |" for k, v in n.items()]]
 
 
-COVER = {"full": "Full record on GitHub, verified", "open": "May be uploaded, newest part not verified yet", "empty": "Nothing said in it yet",
-         "person": "Project needs a person's approval of the content", "held": "Held: restricted name found or work outside the project; stays on this computer",
+COVER = {"full": "Full record on GitHub, verified", "part": "De-identified record on GitHub, verified; not a full record", "open": "May be uploaded, newest part not verified yet", "empty": "Nothing said in it yet",
+         "person": "Project needs a person's approval of the content", "held": "Held: restricted name, word to look at, or work outside the project; stays on this computer",
          "none": "Project not approved for upload; stays on this computer, only anonymous status"}
 
 
@@ -905,22 +910,57 @@ HOME_PATH = re.compile(rf"(?i)(?:[a-z]:|/[a-z])?[\\/]+users[\\/]+{_USER}(?![\w.-
 
 _ORG = [re.escape(d.name) for d in HOME.glob("OneDrive - *")]     # the organisation's name is part of this folder's name
 _ORG += [re.escape(re.sub(r"[^A-Za-z0-9]", "-", d.name)) for d in HOME.glob("OneDrive - *")]
-ORG_FOLDER = re.compile(rf"(?i)(?<=~)([\\/]+|-)(?:{'|'.join(_ORG) or '(?!)'})")
+ORG_FOLDER = re.compile(rf"(?i)(?<![A-Za-z0-9])(?:{'|'.join(_ORG) or '(?!)'})(?![A-Za-z0-9.])")
+_MAIL = [re.escape(d.name[len("OneDrive - "):]) for d in HOME.glob("OneDrive - *.*")]
+OWN_MAIL = re.compile(rf"(?i)(?<![\w.+-]){_USER}@(?:{'|'.join(_MAIL) or '(?!)'})(?![\w-]|\.\w)")
+OWN_LOGIN = re.compile(rf"(?i)(?<![\w.-]){re.escape(os.environ.get('USERDOMAIN', '')) or '(?!)'}[\\/]+{_USER}(?![\w.-])")
+OWN_PC = re.compile(rf"(?i)(?<![A-Za-z0-9-]){re.escape(os.environ.get('COMPUTERNAME', '')) or '(?!)'}(?![A-Za-z0-9-])")
 ACCOUNT = re.compile(rf"(?i)(?<![A-Za-z0-9]){_USER}(?![A-Za-z0-9])")
 
 
 def neutral(text):
-    """Remove text injected by the tool itself, and this computer's home folder, OneDrive folder and account names."""
-    return ACCOUNT.sub("user", ORG_FOLDER.sub(r"\1OneDrive", HOME_PATH.sub("~", REMINDER.sub("", text))))
+    """Remove text injected by the tool itself, and the names of this computer: home folder, OneDrive folder, login, own address, computer.
+    They say where the logger runs and nothing about the content. The same name in any other place is still a mention."""
+    text = OWN_LOGIN.sub("user", OWN_MAIL.sub("[own address]", REMINDER.sub("", text)))
+    return OWN_PC.sub("this-computer", ACCOUNT.sub("user", ORG_FOLDER.sub("OneDrive", HOME_PATH.sub("~", text))))
 
 
 # Random ids made by the API. A short restricted name can turn up inside one by chance; everything else is searched.
 CALL_ID = re.compile(r"(?<![A-Za-z0-9_])toolu_01[A-Za-z0-9]{22}(?![A-Za-z0-9])")
 
 
-def clean(text):
+ESCAPES = re.compile(r"(?:\\+u[0-9a-fA-F]{4})+")
+PERCENT = re.compile(r"(?:%[0-9A-Fa-f]{2})+")
+
+
+def _decoded(text):
+    """Every place with \\uXXXX or %XX escapes, resolved, so that a name cannot pass because a program wrote it in another form."""
+    text = "\n".join(text[max(0, m.start() - 60):m.end() + 60] for rx in (ESCAPES, PERCENT) for m in rx.finditer(text))
+    text = ESCAPES.sub(lambda m: "".join(chr(int(x, 16)) for x in re.findall(r"u([0-9a-fA-F]{4})", m[0])), text)
+    return PERCENT.sub(lambda m: bytes.fromhex(m[0].replace("%", "")).decode("utf-8", "replace"), text)
+
+
+def _chance(text, m):
+    """Three or four letters inside a long run of encoded data, in a mix of cases that nobody writes. Everything else counts as a mention."""
+    word = m[0]
+    if len(word) > 4 or not word.isascii() or not word.isalpha() or word in (word.lower(), word.upper(), word.title()):
+        return False
+    left = re.search(r"[A-Za-z0-9+/]*\Z", text[max(0, m.start() - 200):m.start()])[0]
+    right = re.match(r"[A-Za-z0-9+/]*", text[m.end():m.end() + 200])[0]
+    run = left + right
+    return len(run) >= 60 and len(left) and len(right) and all(re.search(x, run) for x in ("[a-z]", "[A-Z]", "[0-9]"))
+
+
+def mentions(text, terms, plain=None):
+    """Which of the terms the text contains, before masking, so masks hide nothing. `plain` = neutral(text), if it is known already."""
+    text = CALL_ID.sub("", neutral(text) if plain is None else plain)
+    views = [text, neutral(_decoded(text))]
+    return {t for t in terms for v in views if any(not _chance(v, m) for m in re.finditer(re.escape(t), v, re.I))}
+
+
+def clean(text, plain=None):
     """Mask secrets and identifiers. Returns the text and the number of masks."""
-    text, n = neutral(text), 0
+    text, n = neutral(text) if plain is None else plain, 0
     for rx in (KEY_BLOCK, MORE_SECRETS, SECRET, PERSONAL):
         text, k = rx.subn("[REDACTED]", text)
         n += k
@@ -932,14 +972,78 @@ def sync_projects():
         items = json.loads((ROOT / "sync_projects.json").read_text(encoding="utf-8"))["projects"]
     except FileNotFoundError:
         return []
+    try:
+        target = json.loads((ROOT / "sync_target.json").read_text(encoding="utf-8")).get("repo", "")
+    except (OSError, ValueError):
+        target = ""
     out = []
     for p in items:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", p.get("name", "")) or not p.get("path"):
             raise ValueError("sync_projects.json: every project needs a path and a plain name")
         granted = p.get("mode") == "auto" and p.get("authorized_by") and p.get("authorization_ref") \
-            and p.get("valid_until", "") >= dt.date.today().isoformat()
+            and p.get("valid_until", "") >= dt.date.today().isoformat() and p.get("destination", target) == target
         out.append({"name": p["name"], "path": p["path"], "mode": "auto" if granted else "review",
+                    "mask_names": sorted({x.lower() for x in p.get("mask_names", [])} & set(_words("own_names.txt"))), "reviewed_words": sorted(x.lower() for x in p.get("reviewed_words", [])),
                     "until": p.get("valid_until", "") if re.fullmatch(r"\d{4}-\d\d-\d\d", p.get("valid_until", "")) else ""})
+    return out
+
+
+def _approvals():
+    f = ROOT / "sync_projects.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"projects": []}
+
+
+def grant(a):
+    """Write down an approval that a person has given. The worker reads it in its next cycle; open, continued and old sessions follow by themselves."""
+    day = dt.date.fromisoformat(a.until or "0001-01-01")
+    if not (a.arg and a.path and a.by and a.ref) or not dt.date.today() <= day <= dt.date.today() + dt.timedelta(days=92):
+        raise SystemExit("usage: grant NAME --path FOLDER --by WHO --ref WHERE --until YYYY-MM-DD (at most 92 days ahead)")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,60}", a.arg) or mentions(a.arg, restricted_terms() or [""]):
+        raise SystemExit("the name is shown on GitHub: plain letters, no restricted name")
+    if {x.lower() for x in a.mask_name} - set(_words("own_names.txt")):
+        raise SystemExit("only names in own_names.txt can be masked; every other restricted name holds the session")
+    if {_norm(x) for x in a.path} & {_norm(HOME), _norm(HOME / "Desktop"), _norm(HOME / "Downloads"), _norm(Path(HOME.anchor))} or not all(Path(x).is_absolute() for x in a.path):
+        raise SystemExit("name the folder of one project")
+    data, repo = _approvals(), json.loads((ROOT / "sync_target.json").read_text(encoding="utf-8"))["repo"]
+    data["projects"] = [p for p in data["projects"] if _norm(p["path"]) not in {_norm(x) for x in a.path}]
+    data["projects"] += [{"path": x.replace("\\", "/"), "name": a.arg, "mode": "auto", "authorized_by": a.by, "authorization_ref": a.ref, "valid_until": a.until, "destination": repo,
+                          "granted_at": now(), "mask_names": a.mask_name, "reviewed_words": a.reviewed_word} for x in a.path]
+    write_atomic(ROOT / "sync_projects.json", json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
+    print(f"{a.arg}: {len(a.path)} folder(s) approved until {a.until} for {repo}")
+
+
+def revoke(name):
+    data, n = _approvals(), 0
+    for p in data["projects"]:
+        if p["name"] == name:
+            p.update(mode="revoked", revoked_at=now())
+            n += 1
+    write_atomic(ROOT / "sync_projects.json", json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8"))
+    return n
+
+
+def survey(c):
+    """What would happen to every recorded session after an approval. Local only: it contains paths and names."""
+    terms, words, own, out = restricted_terms() or [], _words("review_words.txt"), set(_words("own_names.txt")), {}
+    for row in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl'").fetchall():
+        parts = Path(row["rel"]).parts
+        if len(parts) != 2:
+            continue
+        sid, cwd, found, seen, way = Path(row["rel"]).stem, "", set(), set(), set()
+        for ln in (RAW / row["rel"]).open(encoding="utf-8", errors="replace"):
+            e = json.loads(ln) if ln.startswith("{") and ('"cwd"' in ln) else {}
+            cwd = cwd or e.get("cwd", "")
+            way |= {e.get("entrypoint")} - {None}
+        for f in c.execute("SELECT rel, gen FROM files WHERE rel=? OR rel LIKE ?", (row["rel"], f"{parts[0]}/{sid}/%")).fetchall():
+            for g in range(1, f["gen"] + 1):
+                p = _gen_path(MD, f["rel"], g, ".md") if f["rel"].endswith(".jsonl") else _gen_path(RAW, f["rel"], g)
+                if p.suffix in (".md", ".txt", ".output"):
+                    plain = neutral(p.read_text(encoding="utf-8", errors="replace"))
+                    found |= mentions("", terms, plain)
+                    seen |= mentions("", words, plain)
+        s = c.execute("SELECT last, prompts FROM sessions WHERE sid=?", (sid,)).fetchone()
+        out.setdefault(cwd, []).append({"session": code("s", sid), "last": s["last"] if s else "", "prompts": s["prompts"] if s else 0, "started_by": sorted(way),
+                                        "other_names": sorted(found - own), "own_names": sorted(found & own), "words": sorted(seen)})
     return out
 
 
@@ -1091,8 +1195,12 @@ def _complete(text, written, results):
     return full + "\n" + (f"\n[logger] The last {n} lines were added from the result of this command in the transcript.\n" if n else "")
 
 
+PARTIAL = "> **De-identified, not a full record.** Names were replaced with [NAME], as the approval of this project allows.\n\n"
+
+
 def stage(c, p):
-    terms = restricted_terms()
+    terms, words = restricted_terms(), [w for w in _words("review_words.txt") if w not in p["reviewed_words"]]
+    hide = re.compile("|".join(map(re.escape, sorted(p["mask_names"], key=len, reverse=True))) or r"(?!)", re.I)
     for row in c.execute("SELECT rel FROM files WHERE rel LIKE '%.jsonl'").fetchall():
         parts = Path(row["rel"]).parts
         if len(parts) != 2 or not in_project(p, parts[0]):
@@ -1100,7 +1208,7 @@ def stage(c, p):
         sid = Path(row["rel"]).stem
         own = c.execute("SELECT * FROM files WHERE rel=? OR rel LIKE ? ORDER BY rel", (row["rel"], f"{parts[0]}/{sid}/%")).fetchall()
         still = lambda f: f["rel"].endswith(".output") and time.time() - f["mtime"] / 1e9 < 60      # may still be growing
-        mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"], still(f)] for f in own] + [p["path"], p["name"], terms, FORMAT]).encode()).hexdigest()
+        mark = hashlib.sha256(json.dumps([[f["rel"], f["off"], f["gen"], still(f)] for f in own] + [p["path"], p["name"], terms, words, p["mask_names"], FORMAT]).encode()).hexdigest()
         old = c.execute("SELECT * FROM staged WHERE sid=?", (sid,)).fetchone()
         if old and old["mark"] == mark:
             continue
@@ -1150,28 +1258,42 @@ def stage(c, p):
             state = "waiting: nothing recorded yet"
         elif any(d != root and not d.startswith(root + "/") for d in dirs):
             state = "held: the session also worked outside this project"
-        elif any(t in x for x in (CALL_ID.sub("", neutral(v)).lower() for v in texts.values()) for t in terms):   # before masking, so masks hide nothing
-            state = "held: contains a restricted term"
-        n = 0
+        else:
+            plain = {k: neutral(v) for k, v in texts.items()}
+            found = set().union(*(mentions("", terms, v) for v in plain.values()))
+            if found - set(p["mask_names"]):
+                state = "held: contains a restricted term"
+            elif found and any(mentions("", terms, hide.sub("", v)) for v in plain.values()):
+                state = "held: a restricted term cannot be masked"         # for example written with escapes
+            elif words and any(mentions("", words, v) for v in plain.values()):
+                state = "held: contains words that a person has to look at"
+        n, names = 0, 0
         if state == "staged":
             docs = {}
+
+            def safe(text, plain=None):
+                text, k = clean(text, plain)
+                text, m = hide.subn("[NAME]", text)
+                return text, k, m
             for name, text in texts.items():
-                text, k = clean(text)
-                n += k
+                text, k, m = safe(text, plain[name])
+                n, names = n + k, names + m
                 docs.update(_parts(name, text))
             page, running = _progress(c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone(), entries, sorted(docs), written)
-            text, k = clean(page)
-            put(c, "running:" + sid, json.dumps(running))
+            text = safe(page)[0]
+            put(c, "running:" + sid, json.dumps([safe(x)[0] for x in running]))
             c.executemany("INSERT OR IGNORE INTO events(id,sid,project,ts,seen_at) VALUES(?,?,?,?,?)", events)
             docs["progress.md"] = text
             page, state_of_turn = _latest(entries)
-            text, k = clean(page)
-            docs.update({k.replace("-0001", ""): v for k, v in _parts("latest", text).items()})        # a very long reply continues in latest-0002.md
+            docs.update({k.replace("-0001", ""): v for k, v in _parts("latest", safe(page)[0]).items()})        # a very long reply continues in latest-0002.md
             for r in c.execute("SELECT path FROM detail WHERE sid=? AND path LIKE '%/latest-%'", (sid,)).fetchall():
                 docs.setdefault(Path(r["path"]).name, UNUSED)      # left over from an earlier, longer turn
             first = next((prompt_text(e) for e in entries if prompt_text(e) is not None), "")
-            put(c, "about:" + sid, json.dumps({"state": state_of_turn, "title": " ".join(clean(first)[0].split())[:90]}))
+            put(c, "about:" + sid, json.dumps({"state": state_of_turn, "title": " ".join(safe(first)[0].split())[:90]}))
+            put(c, "names:" + sid, names)
             for name, text in docs.items():
+                if names and text != UNUSED:
+                    text = PARTIAL + text
                 path, data = f"{p['name']}/{code('s', sid)}/{name}", text.encode("utf-8", "replace")
                 write_atomic(OUTBOX / "detail" / path, data)
                 c.execute("INSERT INTO detail(path,sid,project,sha,bytes) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET sha=excluded.sha, bytes=excluded.bytes",
@@ -1511,9 +1633,15 @@ def watchdog():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["worker", "once", "watchdog", "health", "show", "search", "pending", "approve",
-                                    "review", "approve-project", "verify-project"])
+                                    "review", "approve-project", "verify-project", "projects", "grant", "revoke"])
     ap.add_argument("arg", nargs="?")
     ap.add_argument("--reviewer")
+    ap.add_argument("--path", action="append", default=[], help="grant: folder of the project; repeat it if the project was moved")
+    ap.add_argument("--by", help="grant: who gave the approval")
+    ap.add_argument("--ref", help="grant: where it is written down")
+    ap.add_argument("--until", help="grant: last day, YYYY-MM-DD, at most 92 days ahead")
+    ap.add_argument("--mask-name", action="append", default=[], help="grant: name of the own organisation that may be replaced instead of holding the session")
+    ap.add_argument("--reviewed-word", action="append", default=[], help="grant: word of review_words.txt that a person has looked at")
     a = ap.parse_args()
     if sys.stdout:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1559,6 +1687,13 @@ def main():
         n = c.execute(f"UPDATE detail SET approved_sha=sha, reviewer=? WHERE project=? AND approved_sha<>sha AND {RELEASABLE}", (a.reviewer, a.arg)).rowcount
         c.commit()
         print(f"approved {n} files as they are now; later changes need a new approval")
+    elif a.cmd == "projects":
+        write_atomic(ROOT / "projects.json", json.dumps(survey(c), ensure_ascii=False, indent=1).encode("utf-8"))
+        print(ROOT / "projects.json", "(local only)")
+    elif a.cmd == "grant":
+        grant(a)
+    elif a.cmd == "revoke":
+        print("folders without approval now:", revoke(a.arg))
     elif a.cmd == "verify-project":
         raise SystemExit(1 if verify_project(c, a.arg) else 0)
 
