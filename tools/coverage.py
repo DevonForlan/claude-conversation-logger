@@ -52,12 +52,19 @@ def visible(e):
                 yield "tool result", "\n".join(x for x in shown if x)
 
 
-def check(entries, text):
+def released(text, hide):
+    """The text as it may leave the computer: secrets masked, and the names that the approval of this project allows to replace."""
+    text, masks = a.clean(text)
+    text, names = re.subn("|".join(map(re.escape, sorted(hide, key=len, reverse=True))) or r"(?!)", "[NAME]", text, flags=re.I)
+    return text, masks, names
+
+
+def check(entries, text, hide):
     """Counts of one transcript against the joined remote text."""
     heads, blocks = list(HEAD.finditer(text)), {}
     for h, after in zip(heads, [*heads[1:], None]):
         blocks.setdefault(h[1], []).append((h.start(), text[h.start():after.start() if after else None]))
-    r = dict(entries=0, missing=0, wrong_text=0, twice=0, out_of_order=0, masks=0, kinds={}, bad=[])
+    r = dict(entries=0, missing=0, wrong_text=0, twice=0, out_of_order=0, masks=0, names=0, kinds={}, bad=[])
     place = -1
     for e in entries:
         items = list(visible(e))
@@ -74,8 +81,9 @@ def check(entries, text):
         r["out_of_order"] += got[0][0] < place
         place, below = got[0][0], "".join(x for _, x in got)
         for kind, x in items:
-            want, n = a.clean(x)
+            want, n, m = released(x, hide)
             r["masks"] += n
+            r["names"] += m
             r["kinds"][kind] = r["kinds"].get(kind, 0) + 1
             pieces = [p.strip() for p in want.split("\n") if p.strip()]
             at = 0
@@ -109,21 +117,21 @@ def main():
         if p:
             parts = [("session", f), *[(re.sub(r"[^\w-]", "_", g.stem), g) for g in sorted(f.with_suffix("").rglob("*.jsonl"))]]
             newest = [words(e["message"]["content"]) for e in load(f) if e.get("type") == "assistant" and not old(e) and words((e.get("message") or {}).get("content"))]
-            local.append((p["name"], f.stem, [(n, [e for e in load(g) if old(e)]) for n, g in parts], newest))
+            local.append((p["name"], p["mask_names"], f.stem, [(n, [e for e in load(g) if old(e)]) for n, g in parts], newest))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         subprocess.run(["gh", "repo", "clone", t["repo"], d, "--", "--depth", "1", "-q", "-b", t["branch"]], check=True)
         head = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-        may = {(n, a.code("s", s)) for n, s, _, _ in local}
+        may = {(n, a.code("s", s)) for n, _, s, _, _ in local}
         there = {x.name: x.parent.name for x in (Path(d) / t["dir"]).glob("*/*") if x.is_dir() and re.fullmatch("[0-9a-f]{6}", x.name)}
         recorded = {a.code("s", r["sid"]): r["sid"] for r in a.db().execute("SELECT sid FROM sessions")}
         leaked = [k for k, name in there.items() if k in recorded and (name, k) not in may]      # excluded or held sessions must not be on GitHub
         leaked += [a.code("s", r["sid"]) for r in a.db().execute("SELECT sid FROM staged WHERE state LIKE 'held%'") if a.code("s", r["sid"]) in there]
         rows = []
-        for name, sid, parts, newest in local:
-            folder, row = Path(d) / t["dir"] / name / a.code("s", sid), dict(project=name, session=a.code("s", sid), files=0, entries=0, missing=0, wrong_text=0, twice=0, out_of_order=0, masks=0, bad=[], kinds={})
+        for name, hide, sid, parts, newest in local:
+            folder, row = Path(d) / t["dir"] / name / a.code("s", sid), dict(project=name, session=a.code("s", sid), files=0, entries=0, missing=0, wrong_text=0, twice=0, out_of_order=0, masks=0, names=0, bad=[], kinds={})
             read = lambda n: "".join(x.read_text(encoding="utf-8") for x in sorted(folder.glob(f"{n}-[0-9][0-9][0-9][0-9].md")))
             for n, entries in parts:
-                r = check(entries, read(n))
+                r = check(entries, read(n), hide)
                 row["files"] += 1
                 row["bad"] += r.pop("bad")
                 for k, v in r.pop("kinds").items():
@@ -134,20 +142,22 @@ def main():
             begins = max((i for i, e in enumerate(main_) if e.get("type") == "user" and a.prompt_text(e) is not None and not a.prompt_text(e).startswith(("[Request interrupted", "<command-"))), default=0)
             replies = [words(e["message"]["content"]) for e in main_[begins:] if e.get("type") == "assistant" and words((e.get("message") or {}).get("content"))]
             latest = "".join(x.read_text(encoding="utf-8") for x in sorted(folder.glob("latest*.md"), key=lambda x: (x.stem != "latest", x.stem)))
-            row["last_reply_complete"] = any(a.clean(x)[0].strip() in latest for x in [replies[-1], *newest]) if replies else None      # the session may have gone on meanwhile
+            row["last_reply_complete"] = any(released(x, hide)[0].strip() in latest for x in [replies[-1], *newest]) if replies else None      # the session may have gone on meanwhile
             row["turns"] = sum(any(k.startswith("prompt") for k, _ in visible(e)) and not e.get("origin", {}).get("kind", "human") != "human" for e in main_)
             row["state"] = "nothing said" if not row["entries"] else "FULL" if not (row["missing"] or row["wrong_text"] or row["twice"] or row["out_of_order"] or row["last_reply_complete"] is False) else "INCOMPLETE"
+            if row["state"] == "FULL" and "**De-identified, not a full record.**" in read("session")[:200]:
+                row["state"] = "COMPLETE, DE-IDENTIFIED"
             rows.append(row)
-    c, total = a.db(), {k: sum(r[k] for r in rows) for k in ("files", "entries", "missing", "wrong_text", "twice", "out_of_order", "masks")}
+    c, total = a.db(), {k: sum(r[k] for r in rows) for k in ("files", "entries", "missing", "wrong_text", "twice", "out_of_order", "masks", "names")}
     total["kinds"] = {k: sum(r["kinds"].get(k, 0) for r in rows) for k in sorted({k for r in rows for k in r["kinds"]})}
     held = c.execute("SELECT COUNT(*) FROM staged WHERE state LIKE 'held%'").fetchone()[0]
     result = dict(at=a.now(), commit=head, transcripts_on_disk=len(all_), sessions_recorded=c.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], projects_recorded=c.execute("SELECT COUNT(DISTINCT project) FROM sessions").fetchone()[0],
-                  eligible=sum(r["state"] != "nothing said" for r in rows), full=sum(r["state"] == "FULL" for r in rows), eligible_projects=len({r["project"] for r in rows}), held=held, not_allowed_but_on_github=len(set(leaked)), total=total, latency=a.latency(c, time.time() - 86400), sessions=rows)
+                  eligible=sum(r["state"] != "nothing said" for r in rows), full=sum(r["state"] == "FULL" for r in rows), deidentified=sum(r["state"].startswith("COMPLETE") for r in rows), eligible_projects=len({r["project"] for r in rows}), held=held, not_allowed_but_on_github=len(set(leaked)), total=total, latency=a.latency(c, time.time() - 86400), sessions=rows)
     Path(sys.argv[1]).write_text(json.dumps(result, indent=1), encoding="utf-8")
     if len(sys.argv) > 2:
         with open(sys.argv[2], "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
-            keys = ("project", "session", "state", "turns", "files", "entries", "missing", "wrong_text", "twice", "out_of_order", "masks", "last_reply_complete")
+            keys = ("project", "session", "state", "turns", "files", "entries", "missing", "wrong_text", "twice", "out_of_order", "masks", "names", "last_reply_complete")
             w.writerows([keys, *[[r[k] for k in keys] for r in rows]])
     print(json.dumps({k: v for k, v in result.items() if k != "sessions"}, indent=1))
     for r in [r for r in rows if r["state"] == "INCOMPLETE"][:10]:

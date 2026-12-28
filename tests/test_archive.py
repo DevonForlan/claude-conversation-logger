@@ -560,6 +560,11 @@ class Detail(Base):
         for i in range(3): self.put(f"C--demo-project-a/s{i}.jsonl", prompt(f"REC-{i}")); time.sleep(0.05)
         self.run_("once"); self.assertIn("REC-2", self.text()); self.assertNotIn("REC-0", self.text()); self.run_("once"); self.run_("once"); self.assertIn("REC-0", self.text())
 
+    def test_newest_text_of_a_big_session_goes_before_its_other_files(self):
+        self.env["CC_ARCHIVE_MAX_FILES"] = "3"; self.put("C--demo-project-a/s1.jsonl", prompt("MAIN"))
+        for i in range(5): self.put(f"C--demo-project-a/s1/subagents/agent-{i}.jsonl", prompt(f"SUB-{i}"))
+        self.run_("once"); n = {k.split("/")[-1] for k in self.store()}; self.assertEqual(n, {"latest.md", "progress.md", "session-0001.md"}); self.run_("once"); self.run_("once"); self.assertEqual(len(self.store()), 8)
+
     def test_every_cycle_is_measured(self):
         self.run_("once"); self.put("C--demo-project-a/s1.jsonl", prompt("x")); self.run_("once")
         rows = [x.split(",") for x in (self.root / "status/metrics.csv").read_text().splitlines()]

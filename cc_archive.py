@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.28.2"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.28.4"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 12                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -39,7 +39,7 @@ INDEX_DAYS = 14
 COMPUTER_EVERY = float(os.environ.get("CC_ARCHIVE_COMPUTER_EVERY") or 900)
 DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 30)    # one commit for all changes; GitHub allows about 500 writes an hour
 PART = 200_000                                            # bytes; only the last part of a session is uploaded again
-MAX_FILES, MAX_BYTES = 100, 4_000_000                      # per commit
+MAX_FILES, MAX_BYTES = int(os.environ.get("CC_ARCHIVE_MAX_FILES") or 100), 4_000_000                      # per commit
 FINISH_S = float(os.environ.get("CC_ARCHIVE_FINISH_S") or 600)
 AUDIT_EVERY = float(os.environ.get("CC_ARCHIVE_AUDIT_EVERY") or 3600)
 STAGE_S = float(os.environ.get("CC_ARCHIVE_STAGE_S") or 20)      # preparing old records may take this long per cycle
@@ -483,7 +483,7 @@ def scan(c):
 
 
 # ---------------------------------------------------------------- reviewed outbox -> GitHub
-SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-\S{10,}"
+SECRET = re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-\S{10,}|phc_[A-Za-z0-9]{30,}|AIza[\w-]{30,}|hf_[A-Za-z0-9]{30,}"
                     r"|-----BEGIN [A-Z ]*PRIVATE KEY|\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}"
                     r"|(?i:\b(?:password|passwd|pwd|secret|token|api[_-]?key|cookie|jsessionid)\b\s*[:=]\s*[^\s<]{6,})")
 PERSONAL = re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]{2,}\b|\b(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)(?:\.\d{1,3}){2,3}\b"
@@ -1422,6 +1422,7 @@ def sync_detail(c, t):
         ready += [(p, d) for d in c.execute(f"SELECT * FROM detail WHERE project=? AND {RELEASABLE} ORDER BY path", (p["name"],)).fetchall()
                   if p["mode"] == "auto" or d["approved_sha"] == d["sha"]]
     last = {r["sid"]: r["last"] or "" for r in c.execute("SELECT sid, last FROM sessions")}
+    ready.sort(key=lambda x: not re.search(r"/(latest|session|progress)[^/]*$", x[1]["path"]))      # what a reader looks for, before hundreds of files of subagents
     ready.sort(key=lambda x: last.get(x[1]["sid"], ""), reverse=True)      # old records that are uploaded again must not delay a running session
     since = time.time() - float(get(c, "batch_at", 0))
     if since < DETAIL_EVERY - INTERVAL / 2 or not due(c, "batch"):      # half a cycle early, or a hair's breadth costs a whole one
