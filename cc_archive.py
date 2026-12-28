@@ -29,7 +29,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.28.7"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.28.8"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 12                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
@@ -674,8 +674,9 @@ COVER = {"full": "Full record on GitHub, verified", "part": "De-identified recor
          "none": "Project not approved for upload; stays on this computer, only anonymous status"}
 
 
-def publish_index(c, t):
-    """Fixed layout, numbers and codes only. Nothing here is copied from a session's text, names or paths."""
+def index_file(c, t):
+    """The status page if a new one is due: its name, content and digest. Fixed layout, numbers and codes only.
+    Nothing here is copied from a session's text, names or paths."""
     key = "sync:" + INDEX_NAME
     prev = c.execute("SELECT * FROM outbox WHERE name=?", (INDEX_NAME,)).fetchone()
     if not t.get("status_index") or not due(c, key):
@@ -708,13 +709,23 @@ def publish_index(c, t):
                       "Codes are anonymous; no names, paths or conversation text.", "",
                       f"| Session | Project | {COLS} | Full record on GitHub |", "|" + " --- |" * 12, *rows, "", "## Upload scope per project", "", "Status = the table above. Held = a restricted name was found or the session left its project.", "",
                       "| Project | What is uploaded | Approval ends | Sessions | Held |", "|" + " --- |" * 5, *scope, "", *cover, ""])
+    return INDEX_NAME if t.get("primary", True) else f"computers/{computer()}-sessions.md", body.encode("utf-8"), digest
+
+
+def index_done(c, digest, commit):
+    c.execute("INSERT OR REPLACE INTO outbox VALUES(?,?,?,?,?,?,?)", (INDEX_NAME, digest, "", "", "index", commit, now()))
+    succeeded(c, "sync:" + INDEX_NAME, "status-index")
+
+
+def publish_index(c, t):
+    page = index_file(c, t)
+    if not page:
+        return
     try:
-        commit = upload(t, INDEX_NAME if t.get("primary", True) else f"computers/{computer()}-sessions.md", body.encode("utf-8"))
-        c.execute("INSERT OR REPLACE INTO outbox VALUES(?,?,?,?,?,?,?)", (INDEX_NAME, digest, "", "", "index", commit, now()))
-        succeeded(c, key, "status-index")
+        index_done(c, page[2], upload(t, page[0], page[1]))
         c.commit()
     except Exception as ex:
-        failed(c, key, "status-index", ex)
+        failed(c, "sync:" + INDEX_NAME, "status-index", ex)
 
 
 def computer():
@@ -1465,6 +1476,9 @@ def sync_detail(c, t):
                     items[f"{p['name']}/{name}{tail}.md"] = page
     if not items:
         return True
+    status = index_file(c, t)                             # travels with the records, a separate upload would cost 10 s
+    if status:
+        items[status[0]] = status[1]
     put(c, "batch_at", time.time())
     beat()
     try:
@@ -1472,6 +1486,8 @@ def sync_detail(c, t):
         for path, d in rows.items():
             c.execute("UPDATE detail SET synced_sha=?, commit_sha=?, verified_at=? WHERE path=?", (d["sha"], commit, now(), path))
             c.execute("DELETE FROM fails WHERE key=?", ("detail:" + path,))
+        if status:
+            index_done(c, status[2], commit)
         for name in pages:
             put(c, "live_late:" + name, "1" if any(d["project"] == name for d in rows.values()) else "")
         for sid in {d["sid"] for d in rows.values()}:

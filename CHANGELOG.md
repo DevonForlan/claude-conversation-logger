@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-28.8
+- The status page travels in the same upload as the records. `LIVE.md` links the main files and the folder instead of hundreds of files.
+
 ## 2026-12-28.7
 - Faster with a real, busy session: fewer and parallel GitHub calls per upload, status pages only when no text is waiting, one file query per round. Before: median 50 s, 95% within 98 s.
 
