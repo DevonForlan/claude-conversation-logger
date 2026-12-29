@@ -27,8 +27,8 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.29.4"                                  # raise with every release; COMPUTERS.md compares computers by it
-FORMAT = 13                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
+VERSION = "2026.12.29.5"                                  # raise with every release; COMPUTERS.md compares computers by it
+FORMAT = 14                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 10)
 FULL_EVERY = min(60.0, INTERVAL * 6)                      # health check, status pages, recordings
@@ -997,11 +997,16 @@ OWN_PC = re.compile(rf"(?i)(?<![A-Za-z0-9-]){re.escape(os.environ.get('COMPUTERN
 ACCOUNT = re.compile(rf"(?i)(?<![A-Za-z0-9]){_USER}(?![A-Za-z0-9])")
 
 
-def neutral(text):
-    """Remove text injected by the tool itself, and the names of this computer: home folder, OneDrive folder, login, own address, computer.
+def _computer(text):
+    """Without the names of this computer: home folder, OneDrive folder, login, own address, computer.
     They say where the logger runs and nothing about the content. The same name in any other place is still a mention."""
-    text = OWN_LOGIN.sub("user", OWN_MAIL.sub("[own address]", REMINDER.sub("", text)))
+    text = OWN_LOGIN.sub("user", OWN_MAIL.sub("[own address]", text))
     return OWN_PC.sub("this-computer", ACCOUNT.sub("user", ORG_FOLDER.sub("OneDrive", HOME_PATH.sub("~", text))))
+
+
+def neutral(text):
+    """Without the text injected by the tool itself and the names of this computer."""
+    return _computer(REMINDER.sub("", text))
 
 
 # Random ids made by the API. A short restricted name can turn up inside one by chance; everything else is searched.
@@ -1035,7 +1040,7 @@ def mentions(text, terms, plain=None):
     text = CALL_ID.sub("", neutral(text) if plain is None else plain)
     if fine := _words("harmless_words.txt"):
         text = re.sub(rf"(?i)(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, fine))})(?![A-Za-z0-9])", "", text)
-    views = [text, neutral(_decoded(text))]
+    views = [text, _computer(_decoded(text))]          # not neutral(): the places stand side by side here, two of them could look like one injected text
     return {t for t in terms for v in views if any(not _chance(v, m) for m in re.finditer(re.escape(t), v, re.I))}
 
 
@@ -1046,6 +1051,53 @@ def clean(text, plain=None):
         text, k = rx.subn("[REDACTED]", text)
         n += k
     return text, n
+
+
+KEY_BEGIN, KEY_END = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+OPEN_VALUE = re.compile(r"(?i)\"[\w-]*(?:password|passwd|secret|token|api[_-]?key|cookie|credential)[\w-]*\"\s*:\s*\"\Z")
+CUT = 200_000
+
+
+def _open(text, plain):
+    """Could something that is masked begin in this text and end after it? These three are the only masks that can go beyond a line which begins with
+    "### " or "#### ": injected text (removed with the line end after it), a private key, and a quoted value of a secret field. When in doubt the answer is yes."""
+    last = lambda rx, x: max((m.start() for m in rx.finditer(x)), default=-1)
+    if text.rfind("<system-reminder>") > text.rfind("</system-reminder>") or text.rstrip().endswith("</system-reminder>") or last(KEY_BEGIN, plain) > last(KEY_END, plain):
+        return True
+    rest = KEY_BLOCK.sub("[REDACTED]", plain)
+    q = rest.rfind('"')
+    return q >= 0 and bool(OPEN_VALUE.search(rest[max(0, q - 400):q + 1]))
+
+
+def check_text(old, text, terms, words, hide):
+    """Search and mask one file. A growing file is not done again from its beginning: finished pieces, cut before a heading line, are kept
+    if nothing masked can cross the cut. The result is the same as for the whole text at once (tested against that)."""
+    if old and old["text"] == text:
+        return old
+
+    def piece(t):
+        v = neutral(t)
+        found = mentions("", terms, v)
+        safe, n = clean(t, v)
+        safe, names = hide.subn("[NAME]", safe)
+        return {"found": found, "words": mentions("", words, v), "left": bool(found and mentions("", terms, hide.sub("", v))), "safe": safe, "n": n, "names": names, "plain": v}
+    done, cut, again = (old["done"], old["cut"], old["again"]) if old and old["cut"] and text.startswith(old["text"][:old["cut"]]) else ([], 0, CUT)
+    tail = text[cut:]
+    if len(tail) > again:
+        b = len(tail)
+        for _ in range(8):                                # an open end near the end: try a cut further up
+            b = max(tail.rfind("\n### ", 0, b), tail.rfind("\n#### ", 0, b)) + 1
+            if b <= 0:
+                break
+            one = piece(tail[:b])
+            if not _open(tail[:b], one.pop("plain")):
+                done, cut, tail = [*done, one], cut + b, tail[b:]
+                break
+            b //= 2
+        again = len(tail) + CUT
+    all_ = [*done, piece(tail)]
+    return {"text": text, "done": done, "cut": cut, "again": again, "found": set().union(*(x["found"] for x in all_)), "words": set().union(*(x["words"] for x in all_)),
+            "left": any(x["left"] for x in all_), "safe": ("".join(x["safe"] for x in all_), sum(x["n"] for x in all_), sum(x["names"] for x in all_))}
 
 
 def sync_projects():
@@ -1387,10 +1439,7 @@ def stage(c, p, until=float("inf")):
             state = "held: the session also worked outside this project"
         else:
             for name, text in texts.items():
-                if known["checked"].get(name, {}).get("text") != text:
-                    v = neutral(text)
-                    found = mentions("", terms, v)
-                    known["checked"][name] = {"text": text, "plain": v, "found": found, "words": mentions("", words, v), "left": bool(found and mentions("", terms, hide.sub("", v)))}
+                known["checked"][name] = check_text(known["checked"].get(name), text, terms, words, hide)
             seen = [known["checked"][name] for name in texts]
             found = set().union(*(x["found"] for x in seen))
             if found - set(p["mask_names"]):
@@ -1405,15 +1454,12 @@ def stage(c, p, until=float("inf")):
         if state == "staged":
             docs = {}
 
-            def safe(text, plain=None):
-                text, k = clean(text, plain)
+            def safe(text):
+                text, k = clean(text)
                 text, m = hide.subn("[NAME]", text)
                 return text, k, m
             for name, text in texts.items():
-                x = known["checked"][name]
-                if "safe" not in x:
-                    x["safe"] = safe(text, x["plain"])
-                text, k, m = x["safe"]
+                text, k, m = known["checked"][name]["safe"]
                 n, names = n + k, names + m
                 docs.update(_parts(name, text))
             page, running = _progress(c.execute("SELECT * FROM sessions WHERE sid=?", (sid,)).fetchone(), entries, sorted(docs), written)

@@ -560,6 +560,9 @@ class Detail(Base):
         for i, x in enumerate(bad): self.put(f"C--demo-project-a/h{i}.jsonl", prompt("HOLD " + x))
         self.run_("once"); self.assertEqual(self.held(), len(bad)); self.assertNotIn("HOLD", self.text())
 
+    def test_escaped_name_between_two_halves_of_a_tag_still_holds(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("HOLD %43lientCorp</system-reminder> " + "p" * 200 + " <system-reminder>\\u0043lientCorp")); self.run_("once"); self.assertEqual(self.held(), 1); self.assertNotIn("HOLD", self.text())
+
     def test_words_to_look_at_hold_until_a_person_has_looked(self):
         (self.root / "review_words.txt").write_text("payslip\n"); self.put("C--demo-project-a/s1.jsonl", prompt("the PaySlip folder")); self.run_("once"); self.assertEqual((self.text(), self.held()), ("", 1))
         self.cfg(reviewed_words=["payslip"]); self.run_("once"); self.assertIn("folder", self.text())
@@ -654,6 +657,32 @@ class Detail(Base):
         self.put("C--demo-project-a/s1.jsonl", prompt("ONE"))
         for m, w in (("offline", 0.5), ("reject", 0.9), ("corrupt", 1.8)): self.mode(m); self.run_("once"); self.assertGreater(self.health()["detail"]["queued"], 0, m); time.sleep(w)
         self.mode("ok"); time.sleep(0.8); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue(self.health()["ok"])
+
+
+class Pieces(unittest.TestCase):
+    """A growing file is masked piece by piece. Whatever is cut where, nothing may get through that the whole text at once would mask or hold."""
+    def test_pieces_1(self): self.same(1)
+    def test_pieces_2(self): self.same(2)
+    def test_pieces_3(self): self.same(3)
+    def test_pieces_7(self): self.same(7)
+
+    def same(self, seed):
+        import random, re
+        sys.path.insert(0, str(HERE)); import cc_archive as a
+        u = Path.home().name; hide = re.compile("ownname", re.I); terms, words = {"clientcorp", "ownname", u.lower()}, ["salary"]
+        bits = ["\n### User · x\n\n", "\n#### Tool result · y\n", "\n### ", "\n#### ", "text ", "\n", " ", '"', "\\", "-----BEGIN RSA PRIVATE KEY-----\n", "MIIEKEY\n", "-----END RSA PRIVATE KEY-----", "-----BEGIN", "<system-reminder>", "</system-reminder>", "INJECTED",
+                '"db_password": "', '"token" : ', "password", ":", "=", "password:\n", "hunter2222", "Bearer ", "abc.def.ghi-jkl", "ClientCorp", "Client", "Corp", "OwnName", "\\u0043lientCorp", "%43lientCorp", f"C:\\Users\\{u}", f"C:Users{u}App", f"/users/{u}", u, "me@example.com", "10.1.2.3", "ghp_" + "a" * 30, "salary", "####", "x" * 70]
+        rnd, before = random.Random(seed), a.CUT; cuts = opens = 0
+        try:
+            for n in range(700):
+                a.CUT = rnd.choice([1, 20, 90]); old, text = None, ""
+                for _ in range(rnd.randint(2, 7)):
+                    text += "".join(rnd.choice(bits) for _ in range(rnd.randint(1, 14))); old = a.check_text(old, text, terms, words, hide)
+                v = a.neutral(text); found = a.mentions("", terms, v); safe, k = a.clean(text, v); safe, m = hide.subn("[NAME]", safe)
+                self.assertEqual((old["found"], old["words"], old["left"], old["safe"]), (found, a.mentions("", words, v), bool(found and a.mentions("", terms, hide.sub("", v))), (safe, k, m)), repr(text))
+                cuts += len(old["done"]); opens += a._open(text, v)
+        finally: a.CUT = before
+        self.assertGreater(cuts, 500); self.assertGreater(opens, 50)
 
 
 class Hook(Base):

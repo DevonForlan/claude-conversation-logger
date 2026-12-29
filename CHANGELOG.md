@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-29.5
+- Only the new end of a growing session is searched and masked. In a session of 7 MB one more line took 17 s. The text is cut before a heading line, and only if no masked thing can cross the cut. Compared with the whole text at once: 362 real records and thousands of random texts with broken keys, tags and names, identical.
+- Gap closed, found by that comparison: a listed name written with escapes was missed if the places with escapes, put side by side, looked like one injected text.
+
 ## 2026-12-29.4
 - GitHub ends a single write request after about 10 s (HTTP 499). Seen on a slow line with round trips of 350 ms. The upload then changes to three short requests at once, for 10 minutes, instead of failing again and again.
 
