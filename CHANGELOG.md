@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-29.3
+- An upload needs two requests, one that writes and one that reads every file back, instead of three to eight. On a slow network each request costs seconds. A lost answer while reading back is asked again without a new commit.
+
 ## 2026-12-29.2
 - A new line in a session with hundreds of output files is prepared much faster: one search of the task folder instead of one per file.
 

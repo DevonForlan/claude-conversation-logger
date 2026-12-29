@@ -22,14 +22,12 @@ Commands: worker | once | watchdog | health | show SID | search TEXT | pending |
 import tempfile
 import argparse, base64, datetime as dt, hashlib, json, os, platform, re, shutil, sqlite3, subprocess, sys, time
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote
 
 HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.29.2"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.29.3"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 13                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 10)
@@ -602,25 +600,43 @@ def commit_big(t, want, head, base):
     return commit
 
 
+def read_back(t, names):
+    """Blob hash of every file on the branch as it is now, and the newest commit. One request, however many folders there are."""
+    owner, name = t["repo"].split("/")
+    ask = "query($o: String!, $n: String!, $b: String!" + "".join(f", $f{i}: String!" for i in range(len(names))) + ") { repository(owner: $o, name: $n) { ref(qualifiedName: $b) { target { oid } } " \
+        + " ".join(f"f{i}: object(expression: $f{i}) {{ oid }}" for i in range(len(names))) + " } }"
+    r = gh_api("graphql", body={"query": ask, "variables": {"o": owner, "n": name, "b": f"refs/heads/{t['branch']}", **{f"f{i}": f"{t['branch']}:{x}" for i, x in enumerate(names)}}})["data"]["repository"]
+    return {x: (r.get(f"f{i}") or {}).get("oid") for i, x in enumerate(names)}, r["ref"]["target"]["oid"]
+
+
+_HEAD = {}                                                # newest commit seen on each branch; if it is out of date GitHub refuses and it is read again
+
+
 def push_batch(t, items):
     """All files in one commit, on top of whatever is on the branch now. Returns commit and commit time after reading the
     branch back: every file must have the expected content there."""
-    repo, want = f"repos/{t['repo']}", {f"{t['dir']}/{n}": d for n, d in items.items()}
+    repo, want, at = f"repos/{t['repo']}", {f"{t['dir']}/{n}": d for n, d in items.items()}, (t["repo"], t["branch"])
     for attempt in range(4):
-        newest = gh_api(f"{repo}/branches/{t['branch']}")["commit"]
+        head = _HEAD.pop(at, None)
+        if not head or not is_small(items):
+            newest = gh_api(f"{repo}/branches/{t['branch']}")["commit"]
+            head = newest["sha"]
         try:
-            commit = commit_small(t, want, newest["sha"]) if is_small(items) else commit_big(t, want, newest["sha"], {"sha": newest["sha"], **newest["commit"]})
+            commit = commit_small(t, want, head) if is_small(items) else commit_big(t, want, head, {"sha": head, **newest["commit"]})
             break
         except RuntimeError as ex:                        # someone else pushed in between: build on their commit
             if attempt == 3 or not re.search(r"fast.forward|HTTP 409|HTTP 422|expected branch to point", str(ex), re.I):
                 raise
     blob = lambda d: hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()
     for attempt in range(3):
-        folders = sorted({n.rsplit("/", 1)[0] for n in want})
-        with ThreadPoolExecutor(6) as pool:               # the contents API stops at 1000 files per folder, trees do not
-            lists = list(pool.map(lambda x: gh_api(f"{repo}/git/trees/{t['branch']}:{quote(x, safe='')}")["tree"], folders))
-        there = {f"{x}/{f['path']}": f["sha"] for x, files in zip(folders, lists) for f in files}
-        if all(there.get(n) == blob(d) for n, d in want.items()):
+        try:
+            there, head = read_back(t, sorted(want))
+        except RuntimeError:                              # the commit is there; only the answer was lost
+            if attempt == 2:
+                raise
+            continue
+        if all(there[n] == blob(d) for n, d in want.items()):
+            _HEAD[at] = head
             return commit["sha"], epoch(commit["committer"]["date"])
         time.sleep(1)
     raise RuntimeError("remote content does not match after upload")

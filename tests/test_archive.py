@@ -20,10 +20,13 @@ if "PUT" in a:
     b = json.load(sys.stdin); path = a[-3]
     if s.get(path) and b.get("sha") != s[path]["sha"]: die("HTTP 409: sha mismatch")
     save(path, base64.b64decode(b["content"])); json.dump(s, open(store, "w")); print(json.dumps({"commit": {"sha": "c0ffee"}}))
+elif a[1] == "graphql" and "mutation" not in (ask := json.load(sys.stdin))["query"]:
+    v = ask["variables"]; files = {k: s.get("repos/" + v["o"] + "/" + v["n"] + "/contents/" + x.split(":", 1)[1]) for k, x in v.items() if k[0] == "f"}
+    print(json.dumps({"data": {"repository": {"ref": {"target": {"oid": "H"}}, **{k: x and {"oid": "0" if mode == "corrupt" else x["sha"]} for k, x in files.items()}}}}))
 elif a[1] == "graphql":
     if mode == "reject": die("gh: Something went wrong")
     if mode == "race" and not os.path.exists(d + "/raced"): open(d + "/raced", "w").close(); die("gh: Expected branch to point to \"X\" but it did not. Pull and try again.")
-    i = json.load(sys.stdin)["variables"]["i"]; assert i["expectedHeadOid"] == "H"
+    i = ask["variables"]["i"]; assert i["expectedHeadOid"] == "H"
     for f in i["fileChanges"]["additions"]: save("repos/" + i["branch"]["repositoryNameWithOwner"] + "/contents/" + f["path"], base64.b64decode(f["contents"]))
     json.dump(s, open(store, "w")); open(d + "/commits", "a").write("x"); print(json.dumps({"data": {"createCommitOnBranch": {"commit": {"oid": "c0ffee", "committedDate": "2026-01-01T00:00:00Z"}}}}))
 elif "POST" in a and a[-3].endswith("/git/trees"):
