@@ -29,7 +29,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.29.1"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.29.2"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 13                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 10)
@@ -1266,7 +1266,7 @@ _KNOWN = {}                                               # parsed and checked f
 def _known(sid, rules):
     """Memory of one session. It is dropped when a rule changes, and only a few sessions are kept."""
     kept = _KNOWN.pop(sid, None)
-    _KNOWN[sid] = kept if kept and kept["rules"] == rules else {"rules": rules, "raw": {}, "text": {}, "checked": {}}
+    _KNOWN[sid] = kept if kept and kept["rules"] == rules else {"rules": rules, "raw": {}, "text": {}, "checked": {}, "full": {}}
     while len(_KNOWN) > 4:
         _KNOWN.pop(next(iter(_KNOWN)))
     return _KNOWN[sid]
@@ -1331,7 +1331,10 @@ def stage(c, p, until=float("inf")):
                     name = "session" if len(rel.parts) == 2 else rel.stem
                     texts[re.sub(r"[^\w-]", "_", name) + tag] = known["text"][rel, g]
                 elif rel.suffix in (".txt", ".output"):
-                    text = _gen_path(RAW, rel, g).read_text(encoding="utf-8", errors="replace")
+                    version = (f["off"], f["gen"], f["tail"])
+                    if known["raw"].get((rel, g), ("",))[0] != version:
+                        known["raw"][rel, g] = version, _gen_path(RAW, rel, g).read_text(encoding="utf-8", errors="replace")
+                    text = known["raw"][rel, g][1]
                     if still(f):                          # a half-written last line could hide a secret from the masks
                         text = text[:text.rfind("\n") + 1]
                     name = "output-" + re.sub(r"[^\w-]", "_", rel.stem)
@@ -1339,13 +1342,18 @@ def stage(c, p, until=float("inf")):
                     if rel.suffix == ".output":
                         outputs[name + tag] = (rel.stem, f["mtime"] / 1e9)
                     written[name] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(f["mtime"] / 1e9))
+        there = {x.stem for x in TASKS.glob(f"*/{sid}/tasks/*.output")} if outputs else set()      # one search, not one for every file
         for name, (task, at) in outputs.items():
             if task in background:                        # these files stay until Claude Code cleans up, so they are complete
                 continue
-            full = _complete(texts[name], at, results)
+            if (texts[name], at) not in known["full"]:
+                full = _complete(texts[name], at, results)
+                if full:                                  # later results never change it
+                    known["full"][texts[name], at] = full
+            full = known["full"].get((texts[name], at))
             if full:
                 texts[name] = full
-            elif not any(TASKS.glob(f"*/{sid}/tasks/{task}.output")):
+            elif task not in there:
                 texts[name] += "\n[logger] Claude Code deleted this file when the command ended, so its last lines may be missing here. The full result is in the transcript.\n"
         dirs = {_norm(e["cwd"]) for e in entries if e.get("cwd")}
         root, state = _norm(p["path"]), "staged"
@@ -1359,12 +1367,13 @@ def stage(c, p, until=float("inf")):
             for name, text in texts.items():
                 if known["checked"].get(name, {}).get("text") != text:
                     v = neutral(text)
-                    known["checked"][name] = {"text": text, "plain": v, "found": mentions("", terms, v), "words": mentions("", words, v)}
+                    found = mentions("", terms, v)
+                    known["checked"][name] = {"text": text, "plain": v, "found": found, "words": mentions("", words, v), "left": bool(found and mentions("", terms, hide.sub("", v)))}
             seen = [known["checked"][name] for name in texts]
             found = set().union(*(x["found"] for x in seen))
             if found - set(p["mask_names"]):
                 state = "held: contains a restricted term"
-            elif any(x["found"] and mentions("", terms, hide.sub("", x["plain"])) for x in seen):
+            elif any(x["left"] for x in seen):
                 state = "held: a restricted term cannot be masked"         # for example written with escapes
             elif any(x["words"] for x in seen):
                 state = "held: contains words that a person has to look at"

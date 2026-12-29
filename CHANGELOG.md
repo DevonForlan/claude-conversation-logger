@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-29.2
+- A new line in a session with hundreds of output files is prepared much faster: one search of the task folder instead of one per file.
+
 ## 2026-12-29.1
 - Wrong hold removed: the own home folder is also recognised when a shell has eaten its backslashes (`C:Usersname...`) or in percent form. A real session had been stopped by it. Names of other accounts and every listed name still hold.
 - `LATEST.md` and `INDEX.md` say when the upload of the newest session is stopped, why, and since when. Before, the old text stayed there and looked current.
