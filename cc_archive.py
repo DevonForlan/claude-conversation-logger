@@ -29,19 +29,20 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.28.8"                                  # raise with every release; COMPUTERS.md compares computers by it
-FORMAT = 12                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
+VERSION = "2026.12.29.1"                                  # raise with every release; COMPUTERS.md compares computers by it
+FORMAT = 13                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
-INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 15)
-FULL_EVERY = min(60.0, INTERVAL * 4)                      # health check, status pages, recordings
+INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 10)
+FULL_EVERY = min(60.0, INTERVAL * 6)                      # health check, status pages, recordings
 STALE_S = max(180.0, INTERVAL * 3)
 ACTIVE_S = 15 * 60
 INDEX_EVERY = float(os.environ.get("CC_ARCHIVE_INDEX_EVERY") or 120)
 INDEX_DAYS = 14
 COMPUTER_EVERY = float(os.environ.get("CC_ARCHIVE_COMPUTER_EVERY") or 900)
-DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 30)    # one commit for all changes; GitHub allows about 500 writes an hour
+DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 20)    # one commit for all changes; GitHub allows about 500 writes an hour, one small commit is one write
 PART = 200_000                                            # bytes; only the last part of a session is uploaded again
 MAX_FILES, MAX_BYTES = int(os.environ.get("CC_ARCHIVE_MAX_FILES") or 100), 4_000_000                      # per commit
+SMALL = int(os.environ.get("CC_ARCHIVE_SMALL") or 1_000_000)    # bytes; up to this size a commit is one single request
 FINISH_S = float(os.environ.get("CC_ARCHIVE_FINISH_S") or 600)
 AUDIT_EVERY = float(os.environ.get("CC_ARCHIVE_AUDIT_EVERY") or 3600)
 STAGE_S = float(os.environ.get("CC_ARCHIVE_STAGE_S") or 20)      # preparing old records may take this long per cycle
@@ -232,6 +233,11 @@ def heading(e):
     return "### User" if prompt_text(e) is not None else "#### Local command output"
 
 
+# Numbers that the screen shows at the end of a call: time, tokens and calls of a subagent, hits of a search, size of a page
+NUMBERS = ("totalDurationMs", "totalTokens", "totalToolUseCount", "durationMs", "durationSeconds", "searchCount", "code", "bytes", "numFiles", "numLines", "numMatches", "truncated", "timedOut")
+PATHS = {"compact_file_reference": "Referenced file", "nested_memory": "Loaded file"}
+
+
 def render(e):
     """Every heading ends with the first 8 characters of the entry's id, so that both sides can be compared entry by entry."""
     ts, kind, out = e.get("timestamp", ""), e.get("type"), []
@@ -259,6 +265,9 @@ def render(e):
                         out.append("details: " + json.dumps(extra, ensure_ascii=False) + "\n")
                 else:
                     out.append(_fence(_text(b.get("content"))))
+                    extra = {k: r[k] for k in NUMBERS if r.get(k) not in (None, "", False)} if isinstance(r, dict) else {}
+                    if extra:
+                        out.append("details: " + json.dumps(extra) + "\n")
     elif kind == "assistant":
         for b in blocks:
             if b.get("type") == "text":
@@ -280,6 +289,8 @@ def render(e):
             out.append(f"{title} · {ts}\n\n{_text(a.get('prompt'))}\n")
         elif a.get("type") == "file":
             out.append(f"#### File attached by the user · {ts}\n\n{a.get('displayPath') or a.get('filename', '')}\n")
+        elif a.get("type") in PATHS:
+            out.append(f"#### {PATHS[a['type']]} · {ts}\n\n{a.get('displayPath') or a.get('filename') or a.get('path', '')}\n")
         elif a.get("type") == "task_status":
             out.append(f"#### Background task · {ts}\n\n{a.get('description', '')}: {a.get('status', '')}\n")
     return "\n".join(out) + ("\n" if out else "")
@@ -466,9 +477,15 @@ def reindex(c):
 
 def scan(c):
     changed = errors = 0
+    known = {r["rel"]: (r["size"], r["mtime"]) for r in c.execute("SELECT rel, size, mtime FROM files")}
+    failing = {r["key"] for r in c.execute("SELECT key FROM fails")}
     for src, rel in sources(c):
         key = "file:" + rel
         try:
+            if rel in known and key not in failing:       # almost every file, every time
+                st = src.stat()
+                if known[rel] == (st.st_size, st.st_mtime_ns):
+                    continue
             if not src.is_file() or "/memory/" in f"/{rel}" or not due(c, key):
                 continue
             if archive_file(c, src, rel):
@@ -559,24 +576,43 @@ def upload(t, name, data):
     return commit
 
 
+COMMIT = """mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $i) { commit { oid committedDate } } }"""
+
+
+def is_small(items):
+    return sum(map(len, items.values())) <= SMALL
+
+
+def commit_small(t, want, head):
+    """One request instead of three (tree, commit, branch), so uploads can be more frequent below GitHub's limit of writes."""
+    r = gh_api("graphql", body={"query": COMMIT, "variables": {"i": {
+        "branch": {"repositoryNameWithOwner": t["repo"], "branchName": t["branch"]}, "expectedHeadOid": head, "message": {"headline": f"live: {len(want)} files"},
+        "fileChanges": {"additions": [{"path": n, "contents": base64.b64encode(d).decode()} for n, d in want.items()]}}}})["data"]["createCommitOnBranch"]["commit"]
+    return {"sha": r["oid"], "committer": {"date": r["committedDate"]}}
+
+
+def commit_big(t, want, head, base):
+    repo = f"repos/{t['repo']}"
+    tree = gh_api("-X", "POST", f"{repo}/git/trees", body={"base_tree": base["tree"]["sha"], "tree": [
+        {"path": n, "mode": "100644", "type": "blob", "content": d.decode("utf-8")} for n, d in want.items()]})["sha"]
+    if tree == base["tree"]["sha"]:                       # already there, for example after a crash before the checkpoint
+        return base
+    commit = gh_api("-X", "POST", f"{repo}/git/commits", body={"message": f"live: {len(want)} files", "tree": tree, "parents": [head]})
+    gh_api("-X", "PATCH", f"{repo}/git/refs/heads/{t['branch']}", body={"sha": commit["sha"], "force": False})
+    return commit
+
+
 def push_batch(t, items):
     """All files in one commit, on top of whatever is on the branch now. Returns commit and commit time after reading the
     branch back: every file must have the expected content there."""
     repo, want = f"repos/{t['repo']}", {f"{t['dir']}/{n}": d for n, d in items.items()}
     for attempt in range(4):
         newest = gh_api(f"{repo}/branches/{t['branch']}")["commit"]
-        head, base = newest["sha"], {"sha": newest["sha"], **newest["commit"]}
-        tree = gh_api("-X", "POST", f"{repo}/git/trees", body={"base_tree": base["tree"]["sha"], "tree": [
-            {"path": n, "mode": "100644", "type": "blob", "content": d.decode("utf-8")} for n, d in want.items()]})["sha"]
-        if tree == base["tree"]["sha"]:                   # already there, for example after a crash before the checkpoint
-            commit = base
-            break
-        commit = gh_api("-X", "POST", f"{repo}/git/commits", body={"message": f"live: {len(items)} files", "tree": tree, "parents": [head]})
         try:
-            gh_api("-X", "PATCH", f"{repo}/git/refs/heads/{t['branch']}", body={"sha": commit["sha"], "force": False})
+            commit = commit_small(t, want, newest["sha"]) if is_small(items) else commit_big(t, want, newest["sha"], {"sha": newest["sha"], **newest["commit"]})
             break
         except RuntimeError as ex:                        # someone else pushed in between: build on their commit
-            if attempt == 3 or not re.search(r"fast.forward|HTTP 409|HTTP 422", str(ex)):
+            if attempt == 3 or not re.search(r"fast.forward|HTTP 409|HTTP 422|expected branch to point", str(ex), re.I):
                 raise
     blob = lambda d: hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()
     for attempt in range(3):
@@ -925,7 +961,8 @@ REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
 
 
 _USER = re.escape(HOME.name)
-HOME_PATH = re.compile(rf"(?i)(?:[a-z]:|/[a-z])?[\\/]+users[\\/]+{_USER}(?![\w.-])|[a-z]--users-{re.escape(re.sub(r'[^A-Za-z0-9]', '-', HOME.name))}(?![A-Za-z0-9])")
+_SEP = r"(?:[\\/]|%5C|%2F)"                               # a shell can also eat the backslashes: C:Usersname...
+HOME_PATH = re.compile(rf"(?i)(?:[a-z]:|/[a-z])?[\\/]+users[\\/]+{_USER}(?![\w.-])|(?<![A-Za-z0-9])[a-z](?::|%3A){_SEP}+users{_SEP}+{_USER}(?![\w.-])|(?<![A-Za-z0-9])[a-z]:[\\/]*users{_USER}(?![\d._-])|[a-z]--users-{re.escape(re.sub(r'[^A-Za-z0-9]', '-', HOME.name))}(?![A-Za-z0-9])")
 
 
 _ORG = [re.escape(d.name) for d in HOME.glob("OneDrive - *")]     # the organisation's name is part of this folder's name
@@ -1147,6 +1184,8 @@ def _progress(s, entries, files, written):
     blocked = [f"{t['text']} (waits for: {', '.join(tasks[x]['text'] for x in waits(t))})" for t in pending if waits(t)]
     text = lambda items: "; ".join(items) or "none"
     lines = ["# Progress", "", *[f"- {k}: {v}" for k, v in zip(head, cells)], f"- Session start (UTC): {s['started'][:16].replace('T', ' ')}"]
+    newest = lambda kind, key: next((str(e[key]) for e in reversed(entries) if e.get("type") == kind and e.get(key)), "")
+    lines += [f"- {k}: {v}" for k, v in (("Title shown in the window", newest("ai-title", "aiTitle")), ("Permission mode", newest("permission-mode", "permissionMode"))) if v]
     if tasks:
         phases = dict.fromkeys(t["phase"] for t in running if t["phase"])
         lines += [f"- Current phase: {text(phases) if phases else 'not given in the task list'}", f"- Current task: {text([t['text'] for t in running])}",
@@ -1330,6 +1369,8 @@ def stage(c, p, until=float("inf")):
             elif any(x["words"] for x in seen):
                 state = "held: contains words that a person has to look at"
         n, names = 0, 0
+        if state.startswith("held") and not (old and old["state"] == state):
+            put(c, "live_late:" + p["name"], "1")         # the pages must say so soon
         if state == "staged":
             docs = {}
 
@@ -1412,7 +1453,8 @@ def index_page(c, t, p):
     for s in c.execute("SELECT s.*, g.state FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? ORDER BY s.last DESC", (p["name"],)):
         k, a = code("s", s["sid"]), json.loads(get(c, "about:" + s["sid"], "{}"))
         if s["state"] != "staged":
-            out.append(f"| {k} | | | | | not uploaded: {s['state'].replace('|', '/')} | | |")
+            up = c.execute("SELECT MAX(verified_at) t FROM detail WHERE sid=? AND synced_sha<>''", (s["sid"],)).fetchone()["t"]
+            out.append(f"| {k} | | | | | not uploaded{' after ' + up if up else ''}: {s['state'].replace('|', '/')} | | {f'[earlier part]({link}/{k}/session-0001.md)' if up else ''} |")
             continue
         when = lambda x: (x or "")[:19].replace("T", " ")
         title = re.sub(r"([|\\<>\[\]`*_#])", r"\\\1", a.get("title", ""))
@@ -1422,6 +1464,11 @@ def index_page(c, t, p):
 
 def latest_page(c, t, p):
     """Always the newest turn of the project under one address."""
+    h = c.execute("SELECT s.sid, g.state, g.at FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? AND g.state NOT LIKE 'waiting%' ORDER BY s.last DESC", (p["name"],)).fetchone()
+    if h and h["state"].startswith("held"):               # no old text here that looks like the newest one
+        k, up = code("s", h["sid"]), c.execute("SELECT MAX(verified_at) t FROM detail WHERE sid=? AND synced_sha<>''", (h["sid"],)).fetchone()["t"]
+        return "\n".join([f"Session {k}. [All sessions](INDEX.md), [live state](LIVE.md)", "", "# Latest turn", "", "- State: **not on GitHub, the upload of this session is stopped**",
+                          f"- Reason: {h['state']}", f"- Last upload of this session: {up or 'none'}", *([f"- Uploaded before that: [session files]({k}/session-0001.md). Newer text is only on the computer."] if up else []), ""]).encode()
     s = c.execute("SELECT s.sid FROM sessions s JOIN staged g ON g.sid=s.sid WHERE g.project=? AND g.state='staged' ORDER BY s.last DESC", (p["name"],)).fetchone()
     k = code("s", s["sid"]) if s else ""
     f = OUTBOX / "detail" / p["name"] / k / "latest.md"
@@ -1479,7 +1526,7 @@ def sync_detail(c, t):
     status = index_file(c, t)                             # travels with the records, a separate upload would cost 10 s
     if status:
         items[status[0]] = status[1]
-    put(c, "batch_at", time.time())
+    put(c, "batch_at", time.time() + (0 if is_small(items) else DETAIL_EVERY * 0.75))      # a big commit is three writes
     beat()
     try:
         commit, committed = push_batch(t, items)

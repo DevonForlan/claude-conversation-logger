@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-29.1
+- Wrong hold removed: the own home folder is also recognised when a shell has eaten its backslashes (`C:Usersname...`) or in percent form. A real session had been stopped by it. Names of other accounts and every listed name still hold.
+- `LATEST.md` and `INDEX.md` say when the upload of the newest session is stopped, why, and since when. Before, the old text stayed there and looked current.
+- New in the record: "Referenced file" and "Loaded file" lines, time, tokens and tool calls of subagents, hits and time of searches, the title of the window, the permission mode.
+- A small upload is one request (GraphQL `createCommitOnBranch`) instead of three, so uploads can be more frequent. Looks for new events every 10 s, uploads at most every 15 to 20 s. Unchanged files cost almost nothing.
+
 ## 2026-12-28.8
 - The status page travels in the same upload as the records. `LIVE.md` links the main files and the folder instead of hundreds of files.
 

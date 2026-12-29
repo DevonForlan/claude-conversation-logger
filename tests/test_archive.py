@@ -20,6 +20,12 @@ if "PUT" in a:
     b = json.load(sys.stdin); path = a[-3]
     if s.get(path) and b.get("sha") != s[path]["sha"]: die("HTTP 409: sha mismatch")
     save(path, base64.b64decode(b["content"])); json.dump(s, open(store, "w")); print(json.dumps({"commit": {"sha": "c0ffee"}}))
+elif a[1] == "graphql":
+    if mode == "reject": die("gh: Something went wrong")
+    if mode == "race" and not os.path.exists(d + "/raced"): open(d + "/raced", "w").close(); die("gh: Expected branch to point to \"X\" but it did not. Pull and try again.")
+    i = json.load(sys.stdin)["variables"]["i"]; assert i["expectedHeadOid"] == "H"
+    for f in i["fileChanges"]["additions"]: save("repos/" + i["branch"]["repositoryNameWithOwner"] + "/contents/" + f["path"], base64.b64decode(f["contents"]))
+    json.dump(s, open(store, "w")); open(d + "/commits", "a").write("x"); print(json.dumps({"data": {"createCommitOnBranch": {"commit": {"oid": "c0ffee", "committedDate": "2026-01-01T00:00:00Z"}}}}))
 elif "POST" in a and a[-3].endswith("/git/trees"):
     b = json.load(sys.stdin); json.dump(b["tree"], open(pend, "w")); root = a[-3][:-len("git/trees")] + "contents/"
     same = all(s.get(root + f["path"], {}).get("sha") == blob(f["content"].encode()) for f in b["tree"])
@@ -399,6 +405,34 @@ class Detail(Base):
 
     def test_someone_else_pushing_at_the_same_time(self):
         self.put("C--demo-project-a/s1.jsonl", prompt("ONE")); self.mode("race"); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue(self.health()["ok"])
+
+    def test_big_commits_take_the_other_way_and_survive_a_push_in_between(self):
+        self.env["CC_ARCHIVE_SMALL"] = "1"; self.put("C--demo-project-a/s1.jsonl", prompt("ONE")); self.mode("race"); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue((self.gh / "pending.json").exists())
+        self.mode("ok"); self.put("C--demo-project-a/s1.jsonl", prompt("TWO")); self.env["CC_ARCHIVE_SMALL"] = ""; (self.gh / "pending.json").unlink(); self.run_("once")
+        self.assertIn("TWO", self.text()); self.assertFalse((self.gh / "pending.json").exists()); self.assertTrue(self.health()["ok"])
+
+    def test_own_home_folder_without_its_separators_is_no_mention(self):
+        u = Path.home().name; (self.root / "restricted_terms.txt").write_text(f"ClientCorp\n{u}\n")
+        self.put("C--demo-project-a/s1.jsonl", prompt(f"KEEP grep: C:Users{u}AppDataLocal/x: No such file, C%3A%5CUsers%5C{u}%5Ca c:\\Users{u}Desktop")); self.run_("once"); t = self.text()
+        self.assertIn("grep: ~AppDataLocal/x: No such file, ~%5Ca ~Desktop", t); self.assertNotIn(u, t); self.assertEqual(self.held(), 0)
+        for i, x in enumerate([f"C:Users{u}2", f"D:projects{u}", f"C:Users{u} for ClientCorp", f"XC:Users{u}a"]): self.put(f"C--demo-project-a/h{i}.jsonl", prompt("HOLD " + x))
+        self.run_("once"); self.assertEqual(self.held(), 4); self.assertNotIn("HOLD", self.text())
+
+    def test_a_hold_is_told_where_the_newest_turn_was(self):
+        page = lambda n: next(v[0] for k, v in self.store(True).items() if k.endswith(n)); (self.root / "restricted_terms.txt").write_text("ClientCorp\n")
+        self.put("C--demo-project-a/s1.jsonl", prompt("GOOD") + self.said("OLD-REPLY")); self.run_("once"); self.assertIn("OLD-REPLY", page("LATEST.md"))
+        self.put("C--demo-project-a/s1.jsonl", prompt("about ClientCorp")); self.run_("once"); con = sqlite3.connect(self.root / "state.db")
+        con.execute("UPDATE kv SET value=? WHERE key='batch_at'", (str(time.time() - 200),)); con.commit(); con.close(); self.run_("once")
+        self.assertIn("the upload of this session is stopped", page("LATEST.md")); self.assertNotIn("OLD-REPLY", page("LATEST.md")); self.assertIn("earlier part", page("INDEX.md")); self.assertNotIn("ClientCorp", "".join(v[0] for v in self.store(True).values()))
+
+    def test_referenced_files_and_totals_of_a_subagent_are_shown(self):
+        at = lambda k, **kw: line("attachment", uuid="cccccccc-1", attachment={"type": k, **kw})
+        self.put("C--demo-project-a/s1.jsonl", prompt("ASKED") + at("compact_file_reference", filename="C:/demo/project-a/a.py", displayPath="REF.py", pathOnly=True) + at("nested_memory", path="x", displayPath="RULES.md", content="HIDDEN-TEXT")
+                 + line("ai-title", aiTitle="WINDOW-TITLE") + line("permission-mode", permissionMode="auto")
+                 + line("user", uuid="dddddddd-1", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": "DONE"}]}, toolUseResult={"totalDurationMs": 61000, "totalTokens": 777, "totalToolUseCount": 5, "agentId": "NOT-SHOWN"}))
+        self.run_("once"); t = self.text(); every = "".join(v[0] for v in self.store(True).values())
+        for m in ("#### Referenced file · 2026-01-01T00:00:00Z · id cccccccc\n\nREF.py", "#### Loaded file", "RULES.md", '"totalDurationMs": 61000, "totalTokens": 777, "totalToolUseCount": 5'): self.assertIn(m, t)
+        self.assertIn("Title shown in the window: WINDOW-TITLE", every); self.assertIn("Permission mode: auto", every); self.assertNotIn("HIDDEN-TEXT", every); self.assertNotIn("NOT-SHOWN", every)
 
     def test_random_call_id_is_not_a_mention(self):
         (self.root / "restricted_terms.txt").write_text("abc\n"); use = lambda i: line("assistant", ts=iso(), message={"content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": "x"}}]})

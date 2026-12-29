@@ -36,6 +36,8 @@ def visible(e):
     body = m.get("content")
     if t == "attachment" and at.get("type") == "queued_command" and not at.get("isMeta"):
         yield "prompt sent meanwhile" if (at.get("origin") or {}).get("kind") == "human" else "notice", words(at.get("prompt"))
+    elif t == "attachment" and at.get("type") in ("compact_file_reference", "nested_memory"):
+        yield "referenced file", at.get("displayPath") or at.get("filename") or at.get("path", "")
     elif t == "system" and e.get("subtype") in ("away_summary", "informational", "local_command", "compact_boundary"):
         yield "recap" if e["subtype"] == "away_summary" else "system line", str(e.get("content") or "")
     elif t == "system" and e.get("subtype") == "turn_duration":
@@ -50,6 +52,8 @@ def visible(e):
                 r = e.get("toolUseResult")
                 shown = [r.get("stdout", ""), r.get("stderr", "")] if isinstance(r, dict) and ("stdout" in r or "stderr" in r) else [words(b.get("content"))]
                 yield "tool result", "\n".join(x for x in shown if x)
+                if isinstance(r, dict) and r.get("totalDurationMs"):
+                    yield "totals of a subagent", "\n".join(f'"{k}": {r[k]}' for k in ("totalDurationMs", "totalTokens", "totalToolUseCount"))
 
 
 def released(text, hide):
