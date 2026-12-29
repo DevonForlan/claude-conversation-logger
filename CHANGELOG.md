@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-29.6
+- A count of 0, for example a subagent without tool calls, is shown.
+
 ## 2026-12-29.5
 - Only the new end of a growing session is searched and masked. In a session of 7 MB one more line took 17 s. The text is cut before a heading line, and only if no masked thing can cross the cut. Compared with the whole text at once: 362 real records and thousands of random texts with broken keys, tags and names, identical.
 - Gap closed, found by that comparison: a listed name written with escapes was missed if the places with escapes, put side by side, looked like one injected text.

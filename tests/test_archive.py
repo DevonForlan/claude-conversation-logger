@@ -437,9 +437,9 @@ class Detail(Base):
         at = lambda k, **kw: line("attachment", uuid="cccccccc-1", attachment={"type": k, **kw})
         self.put("C--demo-project-a/s1.jsonl", prompt("ASKED") + at("compact_file_reference", filename="C:/demo/project-a/a.py", displayPath="REF.py", pathOnly=True) + at("nested_memory", path="x", displayPath="RULES.md", content="HIDDEN-TEXT")
                  + line("ai-title", aiTitle="WINDOW-TITLE") + line("permission-mode", permissionMode="auto")
-                 + line("user", uuid="dddddddd-1", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": "DONE"}]}, toolUseResult={"totalDurationMs": 61000, "totalTokens": 777, "totalToolUseCount": 5, "agentId": "NOT-SHOWN"}))
+                 + line("user", uuid="dddddddd-1", message={"content": [{"type": "tool_result", "tool_use_id": "t", "content": "DONE"}]}, toolUseResult={"totalDurationMs": 61000, "totalTokens": 777, "totalToolUseCount": 0, "agentId": "NOT-SHOWN"}))
         self.run_("once"); t = self.text(); every = "".join(v[0] for v in self.store(True).values())
-        for m in ("#### Referenced file · 2026-01-01T00:00:00Z · id cccccccc\n\nREF.py", "#### Loaded file", "RULES.md", '"totalDurationMs": 61000, "totalTokens": 777, "totalToolUseCount": 5'): self.assertIn(m, t)
+        for m in ("#### Referenced file · 2026-01-01T00:00:00Z · id cccccccc\n\nREF.py", "#### Loaded file", "RULES.md", '"totalDurationMs": 61000, "totalTokens": 777, "totalToolUseCount": 0'): self.assertIn(m, t)
         self.assertIn("Title shown in the window: WINDOW-TITLE", every); self.assertIn("Permission mode: auto", every); self.assertNotIn("HIDDEN-TEXT", every); self.assertNotIn("NOT-SHOWN", every)
 
     def test_random_call_id_is_not_a_mention(self):

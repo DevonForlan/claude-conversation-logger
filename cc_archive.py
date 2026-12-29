@@ -27,8 +27,8 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.29.5"                                  # raise with every release; COMPUTERS.md compares computers by it
-FORMAT = 14                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
+VERSION = "2026.12.29.6"                                  # raise with every release; COMPUTERS.md compares computers by it
+FORMAT = 15                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 10)
 FULL_EVERY = min(60.0, INTERVAL * 6)                      # health check, status pages, recordings
@@ -263,7 +263,7 @@ def render(e):
                         out.append("details: " + json.dumps(extra, ensure_ascii=False) + "\n")
                 else:
                     out.append(_fence(_text(b.get("content"))))
-                    extra = {k: r[k] for k in NUMBERS if r.get(k) not in (None, "", False)} if isinstance(r, dict) else {}
+                    extra = {k: r[k] for k in NUMBERS if r.get(k) is not None and r[k] is not False} if isinstance(r, dict) else {}
                     if extra:
                         out.append("details: " + json.dumps(extra) + "\n")
     elif kind == "assistant":
