@@ -25,6 +25,7 @@ elif a[1] == "graphql" and "mutation" not in (ask := json.load(sys.stdin))["quer
     print(json.dumps({"data": {"repository": {"ref": {"target": {"oid": "H"}}, **{k: x and {"oid": "0" if mode == "corrupt" else x["sha"]} for k, x in files.items()}}}}))
 elif a[1] == "graphql":
     if mode == "reject": die("gh: Something went wrong")
+    if mode == "slow": die("gh: HTTP 499")
     if mode == "race" and not os.path.exists(d + "/raced"): open(d + "/raced", "w").close(); die("gh: Expected branch to point to \"X\" but it did not. Pull and try again.")
     i = ask["variables"]["i"]; assert i["expectedHeadOid"] == "H"
     for f in i["fileChanges"]["additions"]: save("repos/" + i["branch"]["repositoryNameWithOwner"] + "/contents/" + f["path"], base64.b64decode(f["contents"]))
@@ -413,6 +414,10 @@ class Detail(Base):
         self.env["CC_ARCHIVE_SMALL"] = "1"; self.put("C--demo-project-a/s1.jsonl", prompt("ONE")); self.mode("race"); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue((self.gh / "pending.json").exists())
         self.mode("ok"); self.put("C--demo-project-a/s1.jsonl", prompt("TWO")); self.env["CC_ARCHIVE_SMALL"] = ""; (self.gh / "pending.json").unlink(); self.run_("once")
         self.assertIn("TWO", self.text()); self.assertFalse((self.gh / "pending.json").exists()); self.assertTrue(self.health()["ok"])
+
+    def test_a_single_request_that_takes_too_long_is_replaced_at_once(self):
+        self.put("C--demo-project-a/s1.jsonl", prompt("ONE")); self.mode("slow"); self.run_("once"); self.assertIn("ONE", self.text()); self.assertTrue(self.health()["ok"]); self.assertTrue((self.gh / "pending.json").exists())
+        self.assertFalse((self.root / "errors.jsonl").exists() and "batch" in (self.root / "errors.jsonl").read_text())
 
     def test_own_home_folder_without_its_separators_is_no_mention(self):
         u = Path.home().name; (self.root / "restricted_terms.txt").write_text(f"ClientCorp\n{u}\n")

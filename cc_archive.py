@@ -27,7 +27,7 @@ HOME = Path.home()
 ROOT = Path(os.environ.get("CC_ARCHIVE_ROOT") or HOME / ".claude" / "cc-archive")
 SRC = Path(os.environ.get("CC_ARCHIVE_SRC") or HOME / ".claude" / "projects")
 TASKS = Path(os.environ.get("CC_ARCHIVE_TASKS") or Path(tempfile.gettempdir()) / "claude")    # raw output of background commands
-VERSION = "2026.12.29.3"                                  # raise with every release; COMPUTERS.md compares computers by it
+VERSION = "2026.12.29.4"                                  # raise with every release; COMPUTERS.md compares computers by it
 FORMAT = 13                                               # raise when rendering, counting or staging rules change: everything is made again from raw/
 SETTINGS = Path(os.environ.get("CC_ARCHIVE_SETTINGS") or HOME / ".claude" / "settings.json")
 INTERVAL = float(os.environ.get("CC_ARCHIVE_INTERVAL") or 10)
@@ -40,7 +40,7 @@ COMPUTER_EVERY = float(os.environ.get("CC_ARCHIVE_COMPUTER_EVERY") or 900)
 DETAIL_EVERY = float(os.environ.get("CC_ARCHIVE_DETAIL_EVERY") or 20)    # one commit for all changes; GitHub allows about 500 writes an hour, one small commit is one write
 PART = 200_000                                            # bytes; only the last part of a session is uploaded again
 MAX_FILES, MAX_BYTES = int(os.environ.get("CC_ARCHIVE_MAX_FILES") or 100), 4_000_000                      # per commit
-SMALL = int(os.environ.get("CC_ARCHIVE_SMALL") or 1_000_000)    # bytes; up to this size a commit is one single request
+SMALL = int(os.environ.get("CC_ARCHIVE_SMALL") or 300_000)    # bytes; up to this size a commit is one single request
 FINISH_S = float(os.environ.get("CC_ARCHIVE_FINISH_S") or 600)
 AUDIT_EVERY = float(os.environ.get("CC_ARCHIVE_AUDIT_EVERY") or 3600)
 STAGE_S = float(os.environ.get("CC_ARCHIVE_STAGE_S") or 20)      # preparing old records may take this long per cycle
@@ -577,8 +577,11 @@ def upload(t, name, data):
 COMMIT = """mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $i) { commit { oid committedDate } } }"""
 
 
+_SLOW = {}                                                # until when the single request is not used, because GitHub ended it
+
+
 def is_small(items):
-    return sum(map(len, items.values())) <= SMALL
+    return sum(map(len, items.values())) <= SMALL and time.time() > _SLOW.get("until", 0)
 
 
 def commit_small(t, want, head):
@@ -617,14 +620,17 @@ def push_batch(t, items):
     branch back: every file must have the expected content there."""
     repo, want, at = f"repos/{t['repo']}", {f"{t['dir']}/{n}": d for n, d in items.items()}, (t["repo"], t["branch"])
     for attempt in range(4):
-        head = _HEAD.pop(at, None)
-        if not head or not is_small(items):
+        head, small = _HEAD.pop(at, None), is_small(items)
+        if not head or not small:
             newest = gh_api(f"{repo}/branches/{t['branch']}")["commit"]
             head = newest["sha"]
         try:
-            commit = commit_small(t, want, head) if is_small(items) else commit_big(t, want, head, {"sha": head, **newest["commit"]})
+            commit = commit_small(t, want, head) if small else commit_big(t, want, head, {"sha": head, **newest["commit"]})
             break
         except RuntimeError as ex:                        # someone else pushed in between: build on their commit
+            if small and re.search(r"HTTP (499|50\d)|timeout|EOF|reset", str(ex), re.I):
+                _SLOW["until"] = time.time() + 600        # GitHub allows 10 s for it; on a slow line the three short requests get through.
+                continue                                  # If the commit was made after all, the other way finds nothing to do
             if attempt == 3 or not re.search(r"fast.forward|HTTP 409|HTTP 422|expected branch to point", str(ex), re.I):
                 raise
     blob = lambda d: hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()

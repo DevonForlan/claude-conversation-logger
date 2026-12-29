@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-29.4
+- GitHub ends a single write request after about 10 s (HTTP 499). Seen on a slow line with round trips of 350 ms. The upload then changes to three short requests at once, for 10 minutes, instead of failing again and again.
+
 ## 2026-12-29.3
 - An upload needs two requests, one that writes and one that reads every file back, instead of three to eight. On a slow network each request costs seconds. A lost answer while reading back is asked again without a new commit.
 
